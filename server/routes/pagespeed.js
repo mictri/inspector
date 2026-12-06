@@ -17,10 +17,22 @@ async function fetchStrategyScore(url, strategy, apiKey) {
   const res = await fetch(`${PSI_API}?${params.toString()}`, {
     signal: AbortSignal.timeout(55000),
   });
-  const json = await res.json();
+  // Google đôi khi trả HTML (429/5xx) thay vì JSON — đọc text trước, parse sau,
+  // để không nổ lỗi khó hiểu "Unexpected token '<'... is not valid JSON".
+  const rawBody = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(rawBody);
+  } catch {
+    json = null;
+  }
 
-  if (!res.ok || json.error) {
-    const rawMsg = json.error?.message || `PageSpeed ${strategy} lỗi HTTP ${res.status}`;
+  if (!res.ok || json?.error) {
+    const rawMsg =
+      json?.error?.message ||
+      `PageSpeed ${strategy} lỗi HTTP ${res.status}${
+        res.status === 429 ? ' (quá nhiều request/quota Google, thử lại sau ít phút)' : ''
+      }`;
     if (/quota exceeded/i.test(rawMsg)) {
       throw new Error(
         `Hết hạn mức truy vấn ngày (Queries per day) của Google PageSpeed Insights API (${strategy}). Hãy cấu hình PAGESPEED_API_KEY mới hoặc đợi reset hạn mức.`
@@ -29,13 +41,13 @@ async function fetchStrategyScore(url, strategy, apiKey) {
     throw new Error(rawMsg);
   }
 
-  const perfCategory = json.lighthouseResult?.categories?.performance;
+  const perfCategory = json?.lighthouseResult?.categories?.performance;
   const rawScore = typeof perfCategory?.score === 'number' ? perfCategory.score : null;
 
   return {
     strategy,
     score: rawScore !== null ? Math.round(rawScore * 100) : null,
-    title: json.lighthouseResult?.finalDisplayedUrl || url,
+    title: json?.lighthouseResult?.finalDisplayedUrl || url,
   };
 }
 
