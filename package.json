@@ -1,9 +1,12 @@
 {
   "name": "vue-tailwind-node-inspector",
   "version": "1.0.0",
-  "description": "",
+  "description": "Site Inspector — Vue 3 + Tailwind CSS frontend, Express API chạy dạng Vercel Serverless Function",
   "type": "module",
-  "main": "vite.config.js",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
 "dev": "concurrently -k \"npm run dev:server\" \"npm run dev:client\"",
   "dev:server": "node --env-file=.env server/index.js",

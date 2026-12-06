@@ -13,7 +13,10 @@ async function fetchStrategyScore(url, strategy, apiKey) {
     params.set('key', apiKey);
   }
 
-  const res = await fetch(`${PSI_API}?${params.toString()}`);
+  // PageSpeed thường mất 15-50s; giới hạn 55s để vẫn trong maxDuration 60s của Vercel Function.
+  const res = await fetch(`${PSI_API}?${params.toString()}`, {
+    signal: AbortSignal.timeout(55000),
+  });
   const json = await res.json();
 
   if (!res.ok || json.error) {
@@ -44,6 +47,15 @@ router.get('/pagespeed', async (req, res) => {
       error: 'Thiếu tham số url để kiểm tra PageSpeed Insights.',
     });
   }
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('bad protocol');
+  } catch {
+    return res.status(400).json({
+      ok: false,
+      error: 'URL không hợp lệ. Vui lòng cung cấp URL bắt đầu bằng http:// hoặc https://.',
+    });
+  }
 
   const apiKey = process.env.PAGESPEED_API_KEY || '';
 
@@ -60,9 +72,12 @@ router.get('/pagespeed', async (req, res) => {
       desktop,
     });
   } catch (err) {
+    const isTimeout = err.name === 'TimeoutError' || err.name === 'AbortError';
     return res.status(502).json({
       ok: false,
-      error: err.message || 'Không lấy được dữ liệu PageSpeed Insights.',
+      error: isTimeout
+        ? 'Google PageSpeed Insights phản hồi quá lâu (timeout 55s). Vui lòng thử lại hoặc mở trang PageSpeed chính thức.'
+        : err.message || 'Không lấy được dữ liệu PageSpeed Insights.',
     });
   }
 });
