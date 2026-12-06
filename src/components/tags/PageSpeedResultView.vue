@@ -12,6 +12,32 @@ const loading = ref(false);
 const error = ref('');
 const data = ref(null);
 
+// Cache kết quả theo URL trong phạm vi phiên trang.
+// Component bị unmount mỗi lần chuyển tab (ResultPanel dùng v-if) nên nếu
+// không cache, mỗi lần quay lại tab PageSpeed lại tốn 2 lượt gọi Google
+// (mobile + desktop) và rất dễ chạm giới hạn quota theo 100 giây của Google.
+// Nút "Chạy lại" truyền force=true để bỏ qua cache.
+const resultCache = new Map();
+const inFlight = new Map();
+
+async function fetchPageSpeed(targetUrl) {
+  if (inFlight.has(targetUrl)) return inFlight.get(targetUrl);
+  const promise = (async () => {
+    const res = await fetch(`/api/pagespeed?url=${encodeURIComponent(targetUrl)}`);
+    const json = await res.json();
+    if (!res.ok || !json.ok) {
+      throw new Error(json.error || 'Lỗi lấy điểm PageSpeed');
+    }
+    return json;
+  })();
+  inFlight.set(targetUrl, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlight.delete(targetUrl);
+  }
+}
+
 const externalPageSpeedUrl = computed(() => {
   const target = (props.item?.url || '').trim();
   if (!target) {
@@ -20,7 +46,7 @@ const externalPageSpeedUrl = computed(() => {
   return `https://pagespeed.web.dev/analysis?url=${encodeURIComponent(target)}`;
 });
 
-async function runPageSpeed() {
+async function runPageSpeed(force = false) {
   if (!props.item?.url) {
     data.value = null;
     error.value =
@@ -28,19 +54,23 @@ async function runPageSpeed() {
     return;
   }
 
+  const targetUrl = props.item.url;
+
+  if (!force && resultCache.has(targetUrl)) {
+    data.value = resultCache.get(targetUrl);
+    error.value = '';
+    return;
+  }
+
   loading.value = true;
   error.value = '';
 
   try {
-    const res = await fetch(`/api/pagespeed?url=${encodeURIComponent(props.item.url)}`);
-    const json = await res.json();
-
-    if (!res.ok || !json.ok) {
-      throw new Error(json.error || 'Lỗi lấy điểm PageSpeed');
-    }
-
+    const json = await fetchPageSpeed(targetUrl);
     data.value = json;
+    resultCache.set(targetUrl, json);
   } catch (err) {
+    if (force) resultCache.delete(targetUrl);
     error.value = err.message;
   } finally {
     loading.value = false;
@@ -76,7 +106,7 @@ watch(
         <button
           type="button"
           :disabled="loading || !item.url"
-          @click="runPageSpeed"
+          @click="runPageSpeed(true)"
           class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
         >
           {{ loading ? 'Đang đo...' : 'Chạy lại PageSpeed' }}

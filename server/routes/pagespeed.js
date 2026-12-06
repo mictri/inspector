@@ -34,8 +34,19 @@ async function fetchStrategyScore(url, strategy, apiKey) {
         res.status === 429 ? ' (quá nhiều request/quota Google, thử lại sau ít phút)' : ''
       }`;
     if (/quota exceeded/i.test(rawMsg)) {
+      // Google có cả giới hạn theo đợt ngắn (vd "Queries per day per 100 seconds
+      // per user": gọi dồn dập) lẫn hạn mức ngày. Tên limit nằm trong message
+      // của Google ('...and limit '<tên>''), nên phân biệt để hướng dẫn đúng:
+      // loại theo 100 giây chỉ cần đợi ~1-2 phút, tạo key mới cũng không reset
+      // được vì quota tính theo Google Cloud project chứ không theo từng key.
+      const limitName = /limit '([^']+)'/i.exec(rawMsg)?.[1] || '';
+      if (/per 100 seconds|per minute/i.test(limitName)) {
+        throw new Error(
+          `Google đang giới hạn tốc độ gọi PageSpeed API trong thời gian ngắn (${limitName}, ${strategy}). Hãy đợi 1-2 phút rồi thử lại, tránh bấm "Chạy lại" liên tục — mỗi lần kiểm tra tốn 2 lượt gọi (mobile + desktop).`
+        );
+      }
       throw new Error(
-        `Hết hạn mức truy vấn ngày (Queries per day) của Google PageSpeed Insights API (${strategy}). Hãy cấu hình PAGESPEED_API_KEY mới hoặc đợi reset hạn mức.`
+        `Hết hạn mức truy vấn ngày của Google PageSpeed Insights API (${strategy}${limitName ? `, giới hạn: ${limitName}` : ''}). Tạo API key mới trong cùng Google Cloud project không reset hạn mức — cần đợi reset (nửa đêm giờ Thái Bình Dương), tăng quota trong Google Cloud Console, hoặc dùng project Google Cloud mới.`
       );
     }
     throw new Error(rawMsg);
