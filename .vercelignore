@@ -1,0 +1,9 @@
+# Không đưa secrets / rác build vào gói deploy Vercel CLI.
+# (.gitignore không đủ: vercel --dry vẫn thấy .env được upload)
+.env
+.env.*
+!.env.example
+node_modules
+dist
+.vercel
+.git
