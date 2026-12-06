@@ -45,7 +45,10 @@ router.post('/w3c', async (req, res) => {
     if (!validatorRes.ok) {
       return res.status(502).json({
         ok: false,
-        error: `W3C Validator trả về lỗi HTTP ${validatorRes.status}.`,
+        error:
+          validatorRes.status === 429
+            ? 'W3C Validator đang giới hạn tần suất truy cập (HTTP 429) với máy chủ hiện tại. Kiểm tra bằng HTML thô thường không bị ảnh hưởng — vui lòng thử lại sau ít phút.'
+            : `W3C Validator trả về lỗi HTTP ${validatorRes.status}.`,
       });
     }
 
