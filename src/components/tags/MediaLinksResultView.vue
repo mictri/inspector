@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { analyzeMediaAndLinks } from '../../analyzers/tag2MediaLinks.js';
 
 const props = defineProps({
@@ -10,6 +10,60 @@ const props = defineProps({
 });
 
 const result = computed(() => analyzeMediaAndLinks(props.item.rawHtml || ''));
+
+// Lưu index các ảnh bị lỗi tải (@error) để fallback sang nền xám
+const failedImageIndices = ref(new Set());
+
+watch(
+  () => props.item.rawHtml,
+  () => {
+    failedImageIndices.value = new Set();
+  }
+);
+
+function getBaseUrl() {
+  const rawBase = String(props.item?.finalUrl || props.item?.url || '').trim();
+  if (!rawBase) return '';
+  try {
+    const parsed = new URL(rawBase);
+    // Nếu URL cuối không có dấu '/' và không có đuôi file (vd: .../www), thêm '/' để resolve đường dẫn tương đối chuẩn
+    if (!parsed.pathname.endsWith('/') && !/\/[^/]+\.[a-z0-9]+$/i.test(parsed.pathname)) {
+      parsed.pathname = `${parsed.pathname}/`;
+    }
+    return parsed.toString();
+  } catch {
+    return rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  }
+}
+
+function resolveImageUrl(rawSrc) {
+  const src = String(rawSrc || '').trim();
+  if (!src) return '';
+
+  if (/^(https?:|data:|blob:)/i.test(src)) {
+    return src;
+  }
+
+  const baseUrl = getBaseUrl();
+  if (!baseUrl) return src;
+
+  try {
+    return new URL(src, baseUrl).href;
+  } catch {
+    return `${baseUrl}${src.replace(/^\.?\//, '')}`;
+  }
+}
+
+function handleImageError(imgIndex) {
+  const next = new Set(failedImageIndices.value);
+  next.add(imgIndex);
+  failedImageIndices.value = next;
+}
+
+function canShowThumbnail(img) {
+  const resolved = resolveImageUrl(img?.src);
+  return Boolean(resolved) && !failedImageIndices.value.has(img?.index);
+}
 </script>
 
 <template>
@@ -46,6 +100,7 @@ const result = computed(() => analyzeMediaAndLinks(props.item.rawHtml || ''));
           <thead class="bg-slate-50 text-slate-600">
             <tr>
               <th class="px-3 py-2">#</th>
+              <th class="px-3 py-2">Thumbnail</th>
               <th class="px-3 py-2">src</th>
               <th class="px-3 py-2">width</th>
               <th class="px-3 py-2">height</th>
@@ -56,6 +111,21 @@ const result = computed(() => analyzeMediaAndLinks(props.item.rawHtml || ''));
           <tbody class="divide-y divide-slate-100">
             <tr v-for="img in result.images" :key="img.index">
               <td class="px-3 py-2 text-slate-500">{{ img.index }}</td>
+              <td class="px-3 py-2">
+                <div
+                  class="flex h-[80px] w-[80px] shrink-0 items-center justify-center overflow-hidden rounded border border-slate-200 bg-slate-200"
+                >
+                  <img
+                    v-if="canShowThumbnail(img)"
+                    :src="resolveImageUrl(img.src)"
+                    :alt="img.alt || `Ảnh #${img.index}`"
+                    loading="lazy"
+                    class="h-full w-full object-scale-down"
+                    @error="handleImageError(img.index)"
+                  />
+                  <span v-else class="text-[11px] text-slate-500">No image</span>
+                </div>
+              </td>
               <td class="max-w-xs truncate px-3 py-2 font-mono text-slate-800">
                 {{ img.src || '(trống)' }}
               </td>
@@ -133,7 +203,7 @@ const result = computed(() => analyzeMediaAndLinks(props.item.rawHtml || ''));
         Không tìm thấy thẻ &lt;a&gt; nào trong HTML.
       </div>
 
-<ul v-else class="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200 text-xs">
+      <ul v-else class="mt-3 divide-y divide-slate-100 rounded-lg border border-slate-200 text-xs">
         <li
           v-for="lnk in result.allAnchors"
           :key="lnk.index"
@@ -176,9 +246,6 @@ const result = computed(() => analyzeMediaAndLinks(props.item.rawHtml || ''));
           >{{ lnk.outerHtml }}</pre>
         </li>
       </ul>
-
-
-
     </div>
 
     <!-- Kiểm tra bắt buộc thẻ <iframe> (loading="lazy" & title) -->
