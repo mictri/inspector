@@ -15,6 +15,79 @@ function hasWebSiteSchema(node) {
   return false;
 }
 
+
+// Từ khóa bắt buộc aria-label cho thẻ <a> (so khớp theo từng "từ" để tránh
+// bắt nhầm, vd "online" không bị tính là "line", "inside" không phải "ins").
+const ARIA_KEYWORDS = [
+  'ins', 'insta', 'instagram', 'web', 'reserve', 'fb', 'face', 'facebook',
+  'line', 'lin', 'tik', 'tiktok',
+];
+const ARIA_DOMAINS = [
+  ['instagram.com', 'instagram'],
+  ['facebook.com', 'facebook'],
+  ['fb.com', 'fb'],
+  ['fb.me', 'fb'],
+  ['line.me', 'line'],
+  ['lin.ee', 'line'],
+  ['tiktok.com', 'tiktok'],
+];
+
+function findAriaKeywords(a) {
+  const blob = [
+    a.getAttribute('href'),
+    a.textContent,
+    a.getAttribute('class'),
+    a.getAttribute('id'),
+    a.getAttribute('title'),
+    a.getAttribute('onclick'),
+    ...Array.from(a.querySelectorAll('img')).flatMap((img) => [
+      img.getAttribute('src'),
+      img.getAttribute('alt'),
+      img.getAttribute('class'),
+    ]),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  const found = new Set();
+  ARIA_DOMAINS.forEach(([domain, kw]) => {
+    if (blob.includes(domain)) found.add(kw);
+  });
+  // Tách theo ký tự không phải chữ/số; tách thêm camelCase/số (vd "iconFb", "line01")
+  const tokens = blob
+    .replace(/([a-z])([0-9])/g, '$1 $2')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  tokens.forEach((t) => {
+    if (ARIA_KEYWORDS.includes(t)) found.add(t);
+  });
+  return [...found];
+}
+
+function toHalfWidthDigits(value = '') {
+  return String(value || '').replace(/[\uFF10-\uFF19]/g, (ch) =>
+    String.fromCharCode(ch.charCodeAt(0) - 0xff10 + 48)
+  );
+}
+
+// Chuẩn hóa số điện thoại về dãy chữ số, +81xxxxxxxxx -> 0xxxxxxxxx
+function normalizePhoneDigits(value = '') {
+  const half = toHalfWidthDigits(value);
+  let digits = half.replace(/\D/g, '');
+  if (/^\s*\+?81/.test(half.trim()) && digits.startsWith('81') && digits.length >= 11) {
+    digits = `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+// Lấy các chuỗi giống số điện thoại (>= 9 chữ số) trong alt / text
+function extractPhones(text = '') {
+  const half = toHalfWidthDigits(text).replace(/[－‐―ー−]/g, '-');
+  const matches = half.match(/\+?\(?\d[\d\s\-().]{7,}\d/g) || [];
+  return matches.map((m) => m.trim()).filter((m) => m.replace(/\D/g, '').length >= 9);
+}
+
 export function analyzeSeoAndTracking(html = '') {
   const doc = parseHtmlDocument(html);
 
@@ -80,26 +153,73 @@ export function analyzeSeoAndTracking(html = '') {
     })
     .filter(Boolean);
 
-  // 4. Danh mục thẻ <a> chứa <img> & aria-label
+  // 4. Danh mục thẻ <a> chứa <img> hoặc khớp từ khóa MXH / web / reserve -> bắt buộc aria-label
   const imageLinks = Array.from(doc.querySelectorAll('a'))
-    .filter((a) => a.querySelector('img') !== null)
-    .map((a, idx) => {
+    .map((a) => {
+      const hasImg = a.querySelector('img') !== null;
+      const keywords = findAriaKeywords(a);
+      if (!hasImg && !keywords.length) return null;
       const ariaLabelRaw = a.getAttribute('aria-label');
       const ariaLabel = ariaLabelRaw === null ? '' : cleanText(ariaLabelRaw);
+      const imgAlts = Array.from(a.querySelectorAll('img'))
+        .map((img) => cleanText(img.getAttribute('alt')))
+        .filter(Boolean);
       return {
-        index: idx + 1,
         href: cleanText(a.getAttribute('href')) || '(không có)',
+        text: cleanText(a.textContent).slice(0, 60),
+        imgAlt: imgAlts.join(' | '),
+        hasImg,
+        keywords,
         ariaLabel,
         hasAriaLabel: ariaLabel.length > 0,
+        outerHtml: (a.outerHTML || '').slice(0, 400),
       };
+    })
+    .filter(Boolean)
+    .map((item, idx) => ({ index: idx + 1, ...item }));
+
+  // 5. Số tel: so sánh số trong href với số hiển thị (alt của <img>, text / <span>)
+  const telLinks = Array.from(doc.querySelectorAll('a[href]')).filter((a) => /^\s*tel:/i.test(a.getAttribute('href') || '')).map((a, idx) => {
+    const href = cleanText(a.getAttribute('href'));
+    const hrefDigits = normalizePhoneDigits(href.replace(/^tel:/i, ''));
+    const imgAlts = Array.from(a.querySelectorAll('img'))
+      .map((img) => cleanText(img.getAttribute('alt')))
+      .filter(Boolean);
+    const text = cleanText(a.textContent);
+
+    const displayed = [];
+    imgAlts.forEach((alt) =>
+      extractPhones(alt).forEach((num) => displayed.push({ source: 'alt', raw: alt, number: num }))
+    );
+    extractPhones(text).forEach((num) =>
+      displayed.push({
+        source: a.querySelector('span') ? 'span/text' : 'text',
+        raw: text,
+        number: num,
+      })
+    );
+    displayed.forEach((d) => {
+      d.digits = normalizePhoneDigits(d.number);
+      d.matches = Boolean(hrefDigits) && d.digits === hrefDigits;
     });
 
-  // 5. Số tel:
-  const telLinks = Array.from(doc.querySelectorAll('a[href^="tel:"]')).map((a, idx) => ({
-    index: idx + 1,
-    href: cleanText(a.getAttribute('href')),
-    label: cleanText(a.textContent),
-  }));
+    let status = 'ok';
+    if (!hrefDigits) status = 'error';
+    else if (!displayed.length) status = 'nodisplay';
+    else if (displayed.some((d) => !d.matches)) status = 'mismatch';
+
+    return {
+      index: idx + 1,
+      href,
+      hrefNumber: href.replace(/^tel:/i, ''),
+      hrefDigits,
+      label: text,
+      imgAlts,
+      displayed,
+      status,
+      outerHtml: (a.outerHTML || '').slice(0, 400),
+    };
+  });
 
   return {
     jsonLd: {
@@ -121,6 +241,11 @@ export function analyzeSeoAndTracking(html = '') {
       missingAriaLabelCount: imageLinks.filter((i) => !i.hasAriaLabel).length,
       items: imageLinks,
     },
-    telLinks,
+    telLinks: {
+      total: telLinks.length,
+      mismatchCount: telLinks.filter((t) => t.status === 'mismatch' || t.status === 'error').length,
+      noDisplayCount: telLinks.filter((t) => t.status === 'nodisplay').length,
+      items: telLinks,
+    },
   };
 }

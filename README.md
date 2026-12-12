@@ -3,6 +3,13 @@
 Tool kiểm tra website: Meta/OGP/H1, `<img>`/`<a>` rỗng, SEO & Tracking,
 chuẩn W3C và điểm Google PageSpeed (mobile + desktop).
 
+- Kiểm tra nhiều URL cùng lúc: nhập mỗi dòng 1 URL (tối đa 20), bảng tổng hợp
+  hiện trạng thái tải, số lỗi gtag và điểm PageSpeed từng URL.
+- Tag 3 kiểm tra cấu trúc gtag theo list_gtag
+  (`src/analyzers/gtagValidator.js`): chuẩn
+  `onClick="gtag('event','<tên>',{transport_type:'beacon'});"` (tên linh động),
+  ngoại lệ `gtag('event','copy_url');` và gtag trong EFO/mailform.
+
 - Frontend: Vue 3 + Vite + Tailwind CSS 4 (`src/`)
 - Backend: Express (`server/`) — chạy local bằng `node server/index.js`,
   trên Vercel chạy dạng Serverless Function qua `api/index.js`
@@ -36,8 +43,22 @@ Biến môi trường bắt buộc trên Vercel
 | --- | --- |
 | `PAGESPEED_API_KEY` | API key Google PageSpeed Insights API (server-side, không lộ ra client) |
 
-Không có key này PageSpeed vẫn chạy được ở hạn mức thấp của Google,
-nhưng dễ bị lỗi quota theo ngày.
+**Thiếu key này là nguyên nhân chính khiến Tag 5 báo hết lượt gọi trên Vercel**:
+không có key, Google dùng hạn mức chung "keyless" (rất thấp, chia sẻ với mọi
+người gọi từ cùng IP Vercel) nên thường bị từ chối ngay từ lượt đầu.
+`GET /api/health` trả `pagespeedKeyConfigured` để biết server đã nhận key chưa.
+
+Tạo key: Google Cloud Console → APIs & Services → Library → bật
+**PageSpeed Insights API** → Credentials → Create credentials → API key.
+Application restrictions để **None** (key bị giới hạn theo HTTP referrer sẽ bị
+chặn vì lời gọi đi từ server). Sau khi thêm/sửa biến trên Vercel phải
+**Redeploy** thì biến mới có hiệu lực.
+
+Giảm số lượt gọi Google:
+- Server cache kết quả mỗi URL 30 phút (RAM) và gửi `Cache-Control: s-maxage=1800`
+  để Vercel CDN cache response thành công.
+- Client chạy PageSpeed lần lượt từng URL (hàng đợi), không gọi lại khi chuyển tab.
+  Nút "Chạy lại PageSpeed" gửi `fresh=1` để bỏ qua cache.
 
 Lưu ý: `api/index.js` đặt `maxDuration: 60` vì PageSpeed/W3C thường
 mất 15–50 giây — vượt giới hạn mặc định của Serverless Function.
@@ -49,4 +70,4 @@ mất 15–50 giây — vượt giới hạn mặc định của Serverless Func
 | `GET /api/health` | Kiểm tra server |
 | `GET /api/fetch-html?url=...` | Tải HTML của URL công khai (chặn SSRF vào mạng nội bộ, giới hạn 5MB, timeout 12s) |
 | `POST /api/w3c` `{ url?, rawHtml? }` | Kiểm tra chuẩn W3C Nu Validator |
-| `GET /api/pagespeed?url=...` | Điểm PageSpeed mobile + desktop |
+| `GET /api/pagespeed?url=...[&fresh=1]` | Điểm PageSpeed mobile + desktop (cache 30 phút; `fresh=1` bỏ qua cache) |

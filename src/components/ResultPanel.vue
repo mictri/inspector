@@ -23,6 +23,10 @@ defineProps({
       Hãy nhập URL hoặc dán HTML thô rồi bấm "Bắt đầu" để nạp dữ liệu tạm vào phiên và xem kết quả kiểm tra.
     </div>
 
+    <div v-else-if="activeItem.status === 'queued'" class="text-sm text-slate-500">
+      Đang chờ tải HTML cho <strong>{{ activeItem.url }}</strong>...
+    </div>
+
     <div v-else-if="activeItem.status === 'loading'" class="text-sm text-sky-700">
       Đang tải HTML tạm cho <strong>{{ activeItem.url }}</strong>...
     </div>

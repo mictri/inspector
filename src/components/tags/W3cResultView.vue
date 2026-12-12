@@ -1,3 +1,9 @@
+<script>
+// Cache kết quả W3C theo lần tải (item.id) ở cấp module: chuyển tab hoặc chuyển
+// qua lại giữa nhiều URL không gửi lại W3C (dễ bị 429). Nút "Kiểm tra lại" bỏ qua cache.
+const w3cCache = new Map();
+</script>
+
 <script setup>
 import { ref, watch } from 'vue';
 
@@ -12,7 +18,13 @@ const loading = ref(false);
 const errorMsg = ref('');
 const report = ref(null);
 
-async function runW3cCheck() {
+async function runW3cCheck(force = false) {
+  const cacheKey = `${props.item.id}|${props.item.url}`;
+  if (!force && w3cCache.has(cacheKey)) {
+    report.value = w3cCache.get(cacheKey);
+    errorMsg.value = '';
+    return;
+  }
   loading.value = true;
   errorMsg.value = '';
   report.value = null;
@@ -31,6 +43,7 @@ async function runW3cCheck() {
       throw new Error(data.error || 'Kiểm tra W3C thất bại');
     }
     report.value = data;
+    w3cCache.set(cacheKey, data);
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -58,7 +71,7 @@ watch(
       </div>
       <button
         type="button"
-        @click="runW3cCheck"
+        @click="runW3cCheck(true)"
         :disabled="loading"
         class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
       >

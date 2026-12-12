@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue';
+import { ref, watch, computed } from 'vue';
 
 const props = defineProps({
   tempCount: {
@@ -22,6 +22,8 @@ const urlInput = ref('');
 const rawHtmlInput = ref('');
 const showRawInput = ref(true);
 const formError = ref('');
+const urlCount = computed(() => parseUrlList(urlInput.value).length);
+const urlRows = computed(() => Math.min(8, Math.max(2, urlCount.value + 1)));
 
 // Đồng bộ ô HTML thô khi URL mới tải xong hoặc khi bộ nhớ tạm bị xóa
 watch(
@@ -38,31 +40,52 @@ function normalizeUrl(raw = '') {
   return `https://${trimmed}`;
 }
 
+const MAX_URLS = 20;
+
+function parseUrlList(raw = '') {
+  return String(raw || '')
+    .split(/[\s,]+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 function handleStart() {
   formError.value = '';
 
-  const normalizedUrl = normalizeUrl(urlInput.value);
+  const rawUrls = parseUrlList(urlInput.value);
   const manualHtml = rawHtmlInput.value;
 
-  if (!normalizedUrl && !manualHtml.trim()) {
+  if (!rawUrls.length && !manualHtml.trim()) {
     formError.value = 'Vui lòng nhập URL hoặc dán mã nguồn HTML thô trước khi bấm Bắt đầu.';
     return;
   }
 
-  if (normalizedUrl) {
+  const urls = [];
+  const invalid = [];
+  for (const raw of rawUrls) {
+    const normalized = normalizeUrl(raw);
     try {
-      new URL(normalizedUrl);
+      new URL(normalized);
+      if (!urls.includes(normalized)) urls.push(normalized);
     } catch {
-      formError.value = 'URL không hợp lệ. Vui lòng kiểm tra lại địa chỉ.';
-      return;
+      invalid.push(raw);
     }
   }
 
-  // Nếu có nhập URL: luôn tải mới HTML của URL đó (không tái sử dụng HTML cũ của URL trước)
-  // Chỉ dùng rawHtml trực tiếp nếu không nhập URL mà dán HTML thô
+  if (invalid.length) {
+    formError.value = `URL không hợp lệ: ${invalid.join(', ')}. Vui lòng kiểm tra lại địa chỉ.`;
+    return;
+  }
+  if (urls.length > MAX_URLS) {
+    formError.value = `Tối đa ${MAX_URLS} URL mỗi lần kiểm tra (đang nhập ${urls.length}).`;
+    return;
+  }
+
+  // Nếu có nhập URL: luôn tải mới HTML của các URL đó.
+  // Chỉ dùng rawHtml trực tiếp nếu không nhập URL mà dán HTML thô.
   emit('start-inspect', {
-    url: normalizedUrl,
-    rawHtml: normalizedUrl ? '' : manualHtml,
+    urls,
+    rawHtml: urls.length ? '' : manualHtml,
   });
 }
 
@@ -94,13 +117,15 @@ function handleClearAllInputs() {
     </div>
 
     <form @submit.prevent="handleStart" class="mt-4 space-y-3" novalidate>
-      <div class="flex flex-col gap-2 sm:flex-row">
-        <input
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
+        <textarea
           v-model="urlInput"
-          type="text"
-          placeholder="Nhập URL website (ví dụ: https://example.com)..."
-          class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
-        />
+          :rows="urlRows"
+          placeholder="Nhập URL website, mỗi dòng 1 URL để kiểm tra nhiều trang cùng lúc (ví dụ: https://example.com)..."
+          class="flex-1 resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
+          @keydown.ctrl.enter.prevent="handleStart"
+          @keydown.meta.enter.prevent="handleStart"
+        ></textarea>
         <button
           type="button"
           @click="showRawInput = !showRawInput"
@@ -113,7 +138,7 @@ function handleClearAllInputs() {
           :disabled="isRunning"
           class="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
         >
-          {{ isRunning ? 'Đang xử lý...' : 'Bắt đầu' }}
+          {{ isRunning ? 'Đang xử lý...' : urlCount > 1 ? `Bắt đầu (${urlCount} URL)` : 'Bắt đầu' }}
         </button>
       </div>
 
@@ -123,7 +148,7 @@ function handleClearAllInputs() {
 
       <div v-if="showRawInput">
         <label class="mb-1 block text-xs font-medium text-slate-600">
-          HTML thô (tự động đồng bộ theo URL khi bấm Bắt đầu)
+          HTML thô (đồng bộ theo URL đang chọn; chỉ dùng khi không nhập URL)
         </label>
         <textarea
           v-model="rawHtmlInput"

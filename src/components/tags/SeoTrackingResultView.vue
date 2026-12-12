@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { analyzeSeoAndTracking } from '../../analyzers/tag4SeoTracking.js';
+import GtagValidationBlock from './GtagValidationBlock.vue';
 
 const props = defineProps({
   item: {
@@ -149,18 +150,81 @@ const missingWarningCount = computed(
         </p>
       </div>
 
-      <div class="rounded-lg border border-slate-200 p-4">
-        <h3 class="font-semibold text-slate-900">Liên kết số điện thoại (tel:)</h3>
+      <div
+        class="rounded-lg border p-4 md:col-span-2"
+        :class="seo.telLinks.mismatchCount ? 'border-rose-300' : 'border-slate-200'"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-semibold text-slate-900">Liên kết số điện thoại (tel:)</h3>
+          <div class="flex flex-wrap gap-1.5 text-xs font-semibold">
+            <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-700">Tổng: {{ seo.telLinks.total }}</span>
+            <span
+              class="rounded-full px-2.5 py-0.5"
+              :class="seo.telLinks.mismatchCount ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'"
+            >
+              Không khớp: {{ seo.telLinks.mismatchCount }}
+            </span>
+            <span v-if="seo.telLinks.noDisplayCount" class="rounded-full bg-amber-100 px-2.5 py-0.5 text-amber-800">
+              Không thấy số hiển thị: {{ seo.telLinks.noDisplayCount }}
+            </span>
+          </div>
+        </div>
         <p class="mt-1 text-xs text-slate-600">
-          Số lượng tìm thấy: <strong>{{ seo.telLinks.length }}</strong>
+          So sánh số trong <code>href="tel:..."</code> với số hiển thị đọc từ <code>alt</code> của &lt;img&gt;,
+          &lt;span&gt; hoặc text bên trong thẻ &lt;a&gt; (bỏ qua dấu gạch, khoảng trắng; +81 coi như 0).
         </p>
-        <ul v-if="seo.telLinks.length" class="mt-2 space-y-1 text-xs">
-          <li v-for="t in seo.telLinks" :key="t.index" class="rounded bg-slate-50 px-2.5 py-1.5 font-mono">
-            {{ t.href }} <span v-if="t.label" class="font-sans text-slate-500">({{ t.label }})</span>
+        <ul v-if="seo.telLinks.items.length" class="mt-2 divide-y divide-slate-100 text-xs">
+          <li
+            v-for="t in seo.telLinks.items"
+            :key="t.index"
+            class="space-y-1 rounded px-2.5 py-2"
+            :class="t.status === 'mismatch' || t.status === 'error' ? 'bg-rose-50' : ''"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span
+                class="rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold"
+                :class="t.status === 'mismatch' || t.status === 'error' ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-800'"
+              >
+                #{{ t.index }}
+              </span>
+              <span
+                class="rounded px-2 py-0.5 text-[11px] font-semibold"
+                :class="{
+                  'bg-emerald-100 text-emerald-800': t.status === 'ok',
+                  'bg-rose-600 text-white': t.status === 'mismatch' || t.status === 'error',
+                  'bg-amber-100 text-amber-800': t.status === 'nodisplay',
+                }"
+              >
+                {{
+                  t.status === 'ok'
+                    ? 'Số khớp'
+                    : t.status === 'mismatch'
+                      ? 'Số KHÔNG khớp'
+                      : t.status === 'error'
+                        ? 'href tel: không có số'
+                        : 'Không tìm thấy số trong alt / text để so sánh'
+                }}
+              </span>
+            </div>
+            <div class="font-mono">
+              href: <strong class="text-slate-900">tel:{{ t.hrefNumber }}</strong>
+            </div>
+            <div v-for="(d, i) in t.displayed" :key="i" class="font-mono">
+              {{ d.source }}: <strong :class="d.matches ? 'text-emerald-700' : 'text-rose-600'">{{ d.number }}</strong>
+              <span v-if="!d.matches" class="font-sans font-semibold text-rose-600"> ← khác href</span>
+            </div>
+            <div v-if="!t.displayed.length && t.imgAlts.length" class="font-mono text-slate-600">
+              alt: "{{ t.imgAlts.join(' | ') }}"
+            </div>
+            <div v-if="!t.displayed.length && t.label" class="font-mono text-slate-600">text: "{{ t.label }}"</div>
+            <pre class="overflow-x-auto rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-100">{{ t.outerHtml }}</pre>
           </li>
         </ul>
       </div>
     </div>
+
+    <!-- Kiểm tra cấu trúc gtag -->
+    <GtagValidationBlock :raw-html="item.rawHtml || ''" />
 
     <!-- gtag & Event Handlers -->
     <div class="rounded-lg border border-slate-200 p-4">
@@ -254,32 +318,62 @@ const missingWarningCount = computed(
       </ul>
     </div>
 
-    <!-- Full width: Danh mục <a> có <img> (aria-label) -->
-    <div class="w-full rounded-lg border border-slate-200 p-4">
-      <h3 class="font-semibold text-slate-900">Danh mục &lt;a&gt; có &lt;img&gt; (aria-label)</h3>
+    <!-- Full width: Danh mục <a> có <img> / từ khóa (aria-label) -->
+    <div
+      class="w-full rounded-lg border p-4"
+      :class="seo.imageLinks.missingAriaLabelCount ? 'border-rose-300' : 'border-slate-200'"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="font-semibold text-slate-900">Danh mục &lt;a&gt; có &lt;img&gt; hoặc từ khóa (aria-label)</h3>
+        <span
+          class="rounded-full px-2.5 py-0.5 text-xs font-semibold"
+          :class="seo.imageLinks.missingAriaLabelCount ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'"
+        >
+          Thiếu aria-label: {{ seo.imageLinks.missingAriaLabelCount }} / {{ seo.imageLinks.total }}
+        </span>
+      </div>
       <p class="mt-1 text-xs text-slate-600">
-        Tổng: <strong>{{ seo.imageLinks.total }}</strong> | Thiếu
-        <code>aria-label</code>:
-        <strong :class="seo.imageLinks.missingAriaLabelCount ? 'text-rose-600' : 'text-emerald-700'">
-          {{ seo.imageLinks.missingAriaLabelCount }}
-        </strong>
+        Bắt buộc có <code>aria-label</code> khi thẻ &lt;a&gt; chứa &lt;img&gt; hoặc href / text / class / ảnh có từ khóa:
+        ins, instagram, web, reserve, fb, face, facebook, line, lin, tik, tiktok.
       </p>
       <ul v-if="seo.imageLinks.items.length" class="mt-2 space-y-1.5 text-xs">
-        <li v-for="imgLink in seo.imageLinks.items" :key="imgLink.index" class="rounded bg-slate-50 p-2">
+        <li
+          v-for="imgLink in seo.imageLinks.items"
+          :key="imgLink.index"
+          class="space-y-1 rounded p-2"
+          :class="imgLink.hasAriaLabel ? 'bg-slate-50' : 'bg-rose-50'"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              class="rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold"
+              :class="imgLink.hasAriaLabel ? 'bg-slate-200 text-slate-800' : 'bg-rose-600 text-white'"
+            >
+              #{{ imgLink.index }}
+            </span>
+            <span v-if="imgLink.hasImg" class="rounded bg-slate-200 px-1.5 py-0.5 text-[11px]">có &lt;img&gt;</span>
+            <span
+              v-for="kw in imgLink.keywords"
+              :key="kw"
+              class="rounded bg-violet-100 px-1.5 py-0.5 text-[11px] text-violet-800"
+            >
+              {{ kw }}
+            </span>
+            <span v-if="imgLink.text" class="text-slate-500">"{{ imgLink.text }}"</span>
+          </div>
           <div class="break-all">href: <span class="font-mono">{{ imgLink.href }}</span></div>
           <div>
             aria-label:
             <span
               class="font-mono"
-              :class="
-                imgLink.hasAriaLabel
-                  ? 'text-slate-800'
-                  : 'font-semibold text-rose-600'
-              "
+              :class="imgLink.hasAriaLabel ? 'text-slate-800' : 'font-semibold text-rose-600'"
             >
-              {{ imgLink.hasAriaLabel ? `"${imgLink.ariaLabel}"` : '(trống)' }}
+              {{ imgLink.hasAriaLabel ? `"${imgLink.ariaLabel}"` : '(trống) — bắt buộc nhập aria-label' }}
             </span>
           </div>
+          <pre
+            v-if="!imgLink.hasAriaLabel"
+            class="overflow-x-auto rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-100"
+          >{{ imgLink.outerHtml }}</pre>
         </li>
       </ul>
     </div>

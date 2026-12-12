@@ -1,5 +1,6 @@
 <script setup>
-import { ref, watch, computed } from 'vue';
+import { computed, watch } from 'vue';
+import { pagespeedState, requestPageSpeed } from '../../composables/pagespeedClient.js';
 
 const props = defineProps({
   item: {
@@ -8,35 +9,15 @@ const props = defineProps({
   },
 });
 
-const loading = ref(false);
-const error = ref('');
-const data = ref(null);
-
-// Cache kết quả theo URL trong phạm vi phiên trang.
-// Component bị unmount mỗi lần chuyển tab (ResultPanel dùng v-if) nên nếu
-// không cache, mỗi lần quay lại tab PageSpeed lại tốn 2 lượt gọi Google
-// (mobile + desktop) và rất dễ chạm giới hạn quota theo 100 giây của Google.
-// Nút "Chạy lại" truyền force=true để bỏ qua cache.
-const resultCache = new Map();
-const inFlight = new Map();
-
-async function fetchPageSpeed(targetUrl) {
-  if (inFlight.has(targetUrl)) return inFlight.get(targetUrl);
-  const promise = (async () => {
-    const res = await fetch(`/api/pagespeed?url=${encodeURIComponent(targetUrl)}`);
-    const json = await res.json();
-    if (!res.ok || !json.ok) {
-      throw new Error(json.error || 'Lỗi lấy điểm PageSpeed');
-    }
-    return json;
-  })();
-  inFlight.set(targetUrl, promise);
-  try {
-    return await promise;
-  } finally {
-    inFlight.delete(targetUrl);
+const entry = computed(() => (props.item?.url ? pagespeedState.byUrl[props.item.url] : null));
+const loading = computed(() => ['queued', 'loading'].includes(entry.value?.status));
+const data = computed(() => entry.value?.data || null);
+const error = computed(() => {
+  if (!props.item?.url) {
+    return 'Cần có URL hợp lệ để gọi Google PageSpeed Insights API (dữ liệu nhập từ HTML thô không có URL để đo).';
   }
-}
+  return entry.value?.status === 'error' ? entry.value.error : '';
+});
 
 const externalPageSpeedUrl = computed(() => {
   const target = (props.item?.url || '').trim();
@@ -46,43 +27,17 @@ const externalPageSpeedUrl = computed(() => {
   return `https://pagespeed.web.dev/analysis?url=${encodeURIComponent(target)}`;
 });
 
-async function runPageSpeed(force = false) {
-  if (!props.item?.url) {
-    data.value = null;
-    error.value =
-      'Cần có URL hợp lệ để gọi Google PageSpeed Insights API (dữ liệu nhập từ HTML thô không có URL để đo).';
-    return;
-  }
-
-  const targetUrl = props.item.url;
-
-  if (!force && resultCache.has(targetUrl)) {
-    data.value = resultCache.get(targetUrl);
-    error.value = '';
-    return;
-  }
-
-  loading.value = true;
-  error.value = '';
-
-  try {
-    const json = await fetchPageSpeed(targetUrl);
-    data.value = json;
-    resultCache.set(targetUrl, json);
-  } catch (err) {
-    if (force) resultCache.delete(targetUrl);
-    error.value = err.message;
-  } finally {
-    loading.value = false;
-  }
+function scoreClass(score) {
+  if (typeof score !== 'number') return 'text-slate-400';
+  if (score >= 90) return 'text-emerald-600';
+  if (score >= 50) return 'text-amber-600';
+  return 'text-rose-600';
 }
 
 watch(
-  () => [props.item?.id, props.item?.url, props.item?.status],
-  ([, url, status]) => {
-    if (status === 'ready' && url) {
-      runPageSpeed();
-    }
+  () => [props.item?.url, props.item?.status],
+  ([url, status]) => {
+    if (status === 'ready' && url) requestPageSpeed(url);
   },
   { immediate: true }
 );
@@ -106,7 +61,7 @@ watch(
         <button
           type="button"
           :disabled="loading || !item.url"
-          @click="runPageSpeed(true)"
+          @click="requestPageSpeed(item.url, { force: true })"
           class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
         >
           {{ loading ? 'Đang đo...' : 'Chạy lại PageSpeed' }}
@@ -114,12 +69,25 @@ watch(
       </div>
     </div>
 
+    <div
+      v-if="pagespeedState.keyConfigured === false"
+      class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900"
+    >
+      Server chưa cấu hình <code>PAGESPEED_API_KEY</code>, đang dùng hạn mức chung không có key của Google
+      nên rất dễ bị báo vượt giới hạn. Thêm biến này trong Vercel → Settings → Environment Variables rồi
+      Redeploy.
+    </div>
+
     <div v-if="loading" class="rounded-lg bg-sky-50 p-4 text-sky-800">
-      Đang gọi Google PageSpeed Insights API cho Mobile và Desktop...
+      {{
+        entry?.status === 'queued'
+          ? 'Đang xếp hàng (chạy lần lượt từng URL để tránh chạm giới hạn của Google)...'
+          : 'Đang gọi Google PageSpeed Insights API cho Mobile và Desktop...'
+      }}
     </div>
 
     <div v-else-if="error" class="space-y-2 rounded-lg bg-rose-50 p-4 text-rose-700">
-      <div>{{ error }}</div>
+      <div class="whitespace-pre-line">{{ error }}</div>
       <div class="text-xs text-rose-800">
         Bạn có thể bấm <strong>Mở trên PageSpeed Insights</strong> ở góc trên để xem trực tiếp trên trang
         chính thức của Google.
@@ -127,20 +95,23 @@ watch(
     </div>
 
     <div v-else-if="data" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-      <div class="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center">
-        <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Mobile</div>
-        <div class="mt-2 text-4xl font-extrabold text-slate-900">
-          {{ data.mobile?.score ?? 'N/A' }}
-        </div>
-        <div class="mt-1 text-xs text-slate-500">Performance Score (/ 100)</div>
-      </div>
-
-      <div class="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center">
-        <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Desktop</div>
-        <div class="mt-2 text-4xl font-extrabold text-slate-900">
-          {{ data.desktop?.score ?? 'N/A' }}
-        </div>
-        <div class="mt-1 text-xs text-slate-500">Performance Score (/ 100)</div>
+      <div
+        v-for="strategy in ['mobile', 'desktop']"
+        :key="strategy"
+        class="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center"
+      >
+        <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">{{ strategy }}</div>
+        <template v-if="data[strategy]?.error">
+          <div class="mt-2 text-sm font-medium text-rose-600">{{ data[strategy].error }}</div>
+        </template>
+        <template v-else>
+          <div class="mt-2 text-4xl font-extrabold" :class="scoreClass(data[strategy]?.score)">
+            {{ data[strategy]?.score ?? 'N/A' }}
+          </div>
+          <div class="mt-1 text-xs text-slate-500">
+            Performance Score (/ 100)<span v-if="data[strategy]?.cached"> · từ cache server</span>
+          </div>
+        </template>
       </div>
     </div>
   </div>
