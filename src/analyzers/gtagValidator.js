@@ -228,6 +228,50 @@ export function evaluateGtagCall(call, context = {}) {
 
   const isNoParamsEvent = NO_PARAMS_EVENTS.includes(eventName);
 
+  if (context.isTel) {
+    // Link tel: bắt buộc đúng mẫu, chỉ tên event được tùy biến:
+    // gtag('event','<tên>',{event_category:'Phone Call',transport_type:'beacon'});
+    const TEL_HINT = "{event_category:'Phone Call',transport_type:'beacon'}";
+    if (third === undefined) {
+      errors.push(`Link tel: thiếu tham số 3 ${TEL_HINT}`);
+    } else if (typeof third !== 'object' || third === null || '__raw' in third) {
+      errors.push(`Link tel: tham số 3 phải là ${TEL_HINT}`);
+    } else {
+      const keys = Object.keys(third);
+      if (valueText(third.event_category) !== 'Phone Call') {
+        errors.push(
+          `Link tel: event_category phải là 'Phone Call' (đang là ${
+            third.event_category === undefined
+              ? 'thiếu'
+              : valueText(third.event_category) !== null
+                ? `'${third.event_category}'`
+                : 'không phải chuỗi'
+          })`
+        );
+      }
+      if (valueText(third.transport_type) !== 'beacon') {
+        errors.push(
+          `Link tel: transport_type phải là 'beacon' (đang là ${
+            third.transport_type === undefined
+              ? 'thiếu'
+              : valueText(third.transport_type) !== null
+                ? `'${third.transport_type}'`
+                : 'không phải chuỗi'
+          })`
+        );
+      }
+      keys
+        .filter((k) => k !== 'event_category' && k !== 'transport_type')
+        .forEach((k) => errors.push(`Link tel: thừa key "${k}" — chỉ được có event_category và transport_type`));
+      if (!errors.length && keys.join(',') !== 'event_category,transport_type') {
+        errors.push("Link tel: sai thứ tự, phải đúng {event_category:'Phone Call',transport_type:'beacon'}");
+      }
+    }
+    if (!call.hasSemicolon) warnings.push('Thiếu dấu ";" ở cuối lời gọi gtag(...)');
+    if (errors.length) return { status: 'error', eventName, errors, warnings, note: '' };
+    return { status: 'ok', eventName, errors, warnings, note: '' };
+  }
+
   if (third === undefined) {
     if (isNoParamsEvent) {
       note = `Ngoại lệ: '${eventName}' không cần {transport_type:'beacon'}`;
@@ -254,14 +298,6 @@ export function evaluateGtagCall(call, context = {}) {
     Object.keys(third)
       .filter((k) => !knownKeys.includes(k))
       .forEach((k) => warnings.push(`Key lạ trong {...}: "${k}" (kiểm tra lỗi chính tả)`));
-
-    if (context.isTel && valueText(third.event_category) !== 'Phone Call') {
-      warnings.push("Link tel: nên có event_category:'Phone Call'");
-    }
-  }
-
-  if (context.isTel && third === undefined && !errors.length) {
-    warnings.push("Link tel: nên có {event_category:'Phone Call',transport_type:'beacon'}");
   }
 
   if (!call.hasSemicolon) {
