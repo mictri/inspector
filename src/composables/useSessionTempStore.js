@@ -13,7 +13,7 @@ const timer = setInterval(() => {
   }
 }, 5000);
 
-export function useSessionTempStore(defaultTtlMs = 10 * 60 * 1000) {
+export function useSessionTempStore(defaultTtlMs = 30 * 60 * 1000) {
   onBeforeUnmount(() => {
     clearInterval(timer);
   });

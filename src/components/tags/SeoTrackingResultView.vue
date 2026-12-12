@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { analyzeSeoAndTracking } from '../../analyzers/tag4SeoTracking.js';
+import GtagValidationBlock from './GtagValidationBlock.vue';
 
 const props = defineProps({
   item: {
@@ -161,6 +162,9 @@ const missingWarningCount = computed(
         </ul>
       </div>
     </div>
+
+    <!-- Kiểm tra cấu trúc gtag -->
+    <GtagValidationBlock :raw-html="item.rawHtml || ''" />
 
     <!-- gtag & Event Handlers -->
     <div class="rounded-lg border border-slate-200 p-4">

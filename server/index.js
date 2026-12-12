@@ -3,7 +3,7 @@ import cors from 'cors';
 import { pathToFileURL } from 'node:url';
 import fetchHtmlRouter from './routes/fetch-html.js';
 import w3cRouter from './routes/w3c.js';
-import pagespeedRouter from './routes/pagespeed.js';
+import pagespeedRouter, { isPageSpeedKeyConfigured } from './routes/pagespeed.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -14,7 +14,11 @@ app.use(express.json({ limit: '5mb' }));
 // Trên Vercel, request được rewrite về /api/index.js.
 // Nếu path gốc bị cắt còn /health, /fetch-html... thì các mount "/" bên dưới vẫn khớp.
 app.get(['/api/health', '/health'], (req, res) => {
-  res.json({ ok: true, message: 'Server is running' });
+  res.json({
+    ok: true,
+    message: 'Server is running',
+    pagespeedKeyConfigured: isPageSpeedKeyConfigured(),
+  });
 });
 
 app.use('/api', fetchHtmlRouter);
