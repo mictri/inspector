@@ -329,28 +329,35 @@ const missingWarningCount = computed(
           class="rounded-full px-2.5 py-0.5 text-xs font-semibold"
           :class="seo.imageLinks.missingAriaLabelCount ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'"
         >
-          Thiếu aria-label: {{ seo.imageLinks.missingAriaLabelCount }} / {{ seo.imageLinks.total }}
+          Thiếu aria-label: {{ seo.imageLinks.missingAriaLabelCount }} / {{ seo.imageLinks.total - seo.imageLinks.exemptCount }}
         </span>
       </div>
       <p class="mt-1 text-xs text-slate-600">
         Bắt buộc có <code>aria-label</code> khi thẻ &lt;a&gt; chứa &lt;img&gt; hoặc href / text / class / ảnh có từ khóa:
-        ins, instagram, web, reserve, fb, face, facebook, line, lin, tik, tiktok.
+        ins, instagram, web, reserve, fb, face, facebook, line, lin, tik, tiktok. Không bắt buộc với link logo
+        (có chữ logo / lgo) và link số điện thoại (tel: hoặc chứa số điện thoại).
       </p>
       <ul v-if="seo.imageLinks.items.length" class="mt-2 space-y-1.5 text-xs">
         <li
           v-for="imgLink in seo.imageLinks.items"
           :key="imgLink.index"
           class="space-y-1 rounded p-2"
-          :class="imgLink.hasAriaLabel ? 'bg-slate-50' : 'bg-rose-50'"
+          :class="imgLink.hasAriaLabel || imgLink.exemptReason ? 'bg-slate-50' : 'bg-rose-50'"
         >
           <div class="flex flex-wrap items-center gap-2">
             <span
               class="rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold"
-              :class="imgLink.hasAriaLabel ? 'bg-slate-200 text-slate-800' : 'bg-rose-600 text-white'"
+              :class="imgLink.hasAriaLabel || imgLink.exemptReason ? 'bg-slate-200 text-slate-800' : 'bg-rose-600 text-white'"
             >
               #{{ imgLink.index }}
             </span>
             <span v-if="imgLink.hasImg" class="rounded bg-slate-200 px-1.5 py-0.5 text-[11px]">có &lt;img&gt;</span>
+            <span
+              v-if="imgLink.exemptReason"
+              class="rounded bg-sky-100 px-1.5 py-0.5 text-[11px] text-sky-800"
+            >
+              Không bắt buộc: {{ imgLink.exemptReason }}
+            </span>
             <span
               v-for="kw in imgLink.keywords"
               :key="kw"
@@ -365,13 +372,25 @@ const missingWarningCount = computed(
             aria-label:
             <span
               class="font-mono"
-              :class="imgLink.hasAriaLabel ? 'text-slate-800' : 'font-semibold text-rose-600'"
+              :class="
+                imgLink.hasAriaLabel
+                  ? 'text-slate-800'
+                  : imgLink.exemptReason
+                    ? 'text-slate-500'
+                    : 'font-semibold text-rose-600'
+              "
             >
-              {{ imgLink.hasAriaLabel ? `"${imgLink.ariaLabel}"` : '(trống) — bắt buộc nhập aria-label' }}
+              {{
+                imgLink.hasAriaLabel
+                  ? `"${imgLink.ariaLabel}"`
+                  : imgLink.exemptReason
+                    ? '(trống) — không bắt buộc'
+                    : '(trống) — bắt buộc nhập aria-label'
+              }}
             </span>
           </div>
           <pre
-            v-if="!imgLink.hasAriaLabel"
+            v-if="!imgLink.hasAriaLabel && !imgLink.exemptReason"
             class="overflow-x-auto rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-100"
           >{{ imgLink.outerHtml }}</pre>
         </li>

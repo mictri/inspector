@@ -65,6 +65,29 @@ function findAriaKeywords(a) {
   return [...found];
 }
 
+// Không bắt buộc aria-label: link logo (chữ "logo" / "lgo" trong href, class, id,
+// src / alt / class của ảnh) hoặc link số điện thoại (href tel: hoặc alt / text chứa số).
+function getAriaExemptReason(a, imgAlts = []) {
+  const href = a.getAttribute('href') || '';
+  if (/^\s*tel:/i.test(href)) return 'Link số điện thoại (tel:)';
+  const logoBlob = [
+    href,
+    a.getAttribute('class'),
+    a.getAttribute('id'),
+    ...Array.from(a.querySelectorAll('img')).flatMap((img) => [
+      img.getAttribute('src'),
+      img.getAttribute('alt'),
+      img.getAttribute('class'),
+    ]),
+  ]
+    .filter(Boolean)
+    .join(' ');
+  if (/logo|lgo/i.test(logoBlob)) return 'Link logo';
+  const text = cleanText(a.textContent);
+  if ([...imgAlts, text].some((t) => extractPhones(t).length)) return 'Chứa số điện thoại';
+  return '';
+}
+
 function toHalfWidthDigits(value = '') {
   return String(value || '').replace(/[\uFF10-\uFF19]/g, (ch) =>
     String.fromCharCode(ch.charCodeAt(0) - 0xff10 + 48)
@@ -172,6 +195,7 @@ export function analyzeSeoAndTracking(html = '') {
         keywords,
         ariaLabel,
         hasAriaLabel: ariaLabel.length > 0,
+        exemptReason: getAriaExemptReason(a, imgAlts),
         outerHtml: (a.outerHTML || '').slice(0, 400),
       };
     })
@@ -238,7 +262,8 @@ export function analyzeSeoAndTracking(html = '') {
     },
     imageLinks: {
       total: imageLinks.length,
-      missingAriaLabelCount: imageLinks.filter((i) => !i.hasAriaLabel).length,
+      missingAriaLabelCount: imageLinks.filter((i) => !i.hasAriaLabel && !i.exemptReason).length,
+      exemptCount: imageLinks.filter((i) => i.exemptReason).length,
       items: imageLinks,
     },
     telLinks: {
