@@ -38,7 +38,9 @@ function findMatchedKeywords(anchorEl, href, text, ariaLabel) {
     anchorEl.outerHTML || '',
   ]
     .join(' ')
-    .toLowerCase();
+    .toLowerCase()
+    // Đuôi ảnh .webp không phải từ khóa "web"
+    .replace(/webp/g, '');
 
   return TRACKED_KEYWORDS.filter((kw) => searchableTarget.includes(kw.toLowerCase()));
 }
