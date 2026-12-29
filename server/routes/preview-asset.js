@@ -21,7 +21,7 @@ router.get(/^\/preview\/([^/]+)\/.*$/, async (req, res) => {
   try {
     const { response } = await safeFetch(target, {
       signal: AbortSignal.timeout(30000),
-      authorization: session.authorization,
+      session,
       headers: req.headers.range ? { Range: req.headers.range } : {},
     });
 

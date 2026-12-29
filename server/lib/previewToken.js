@@ -9,16 +9,19 @@ const KEY = secret
   ? createHash('sha256').update(`site-inspector/preview-token:${secret}`).digest()
   : randomBytes(32);
 
-/** Mã hóa origin + header Authorization để user/pass không nằm trong URL. */
-export function createPreviewToken(origin, authorization) {
+/**
+ * Mã hóa phiên { origin, authorization, cookies, loggedIn } để user/pass và cookie
+ * không lộ trong URL.
+ */
+export function createPreviewToken(session) {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', KEY, iv);
-  const payload = JSON.stringify({ origin, authorization, expiresAt: Date.now() + TTL_MS });
+  const payload = JSON.stringify({ ...session, expiresAt: Date.now() + TTL_MS });
   const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
   return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
 }
 
-/** Trả về { origin, authorization } hoặc null nếu token sai / hết hạn. */
+/** Trả về phiên đã mã hóa hoặc null nếu token sai / hết hạn. */
 export function readPreviewToken(token) {
   try {
     const raw = Buffer.from(token, 'base64url');
