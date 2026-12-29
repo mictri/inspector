@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import { pathToFileURL } from 'node:url';
 import fetchHtmlRouter from './routes/fetch-html.js';
+import previewAssetRouter from './routes/preview-asset.js';
 import w3cRouter from './routes/w3c.js';
 import pagespeedRouter, { isPageSpeedKeyConfigured } from './routes/pagespeed.js';
 
@@ -22,9 +23,11 @@ app.get(['/api/health', '/health'], (req, res) => {
 });
 
 app.use('/api', fetchHtmlRouter);
+app.use('/api', previewAssetRouter);
 app.use('/api', w3cRouter);
 app.use('/api', pagespeedRouter);
 app.use('/', fetchHtmlRouter);
+app.use('/', previewAssetRouter);
 app.use('/', w3cRouter);
 app.use('/', pagespeedRouter);
 

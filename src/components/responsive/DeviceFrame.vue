@@ -1,5 +1,6 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { SCROLL_MESSAGE } from '../../utils/framePreview.js';
 
 const props = defineProps({
   device: { type: Object, required: true },
@@ -7,7 +8,19 @@ const props = defineProps({
   visible: { type: Boolean, default: true },
   // { mode: 'direct', src } hoặc { mode: 'snapshot', srcdoc }
   source: { type: Object, required: true },
+  // { hash } đổi mỗi lần chọn mục khác trong cùng trang (bản sao HTML)
+  scrollTarget: { type: Object, default: null },
 });
+
+const frame = ref(null);
+watch(
+  () => props.scrollTarget,
+  (target) => {
+    if (target && props.source.mode === 'snapshot') {
+      frame.value?.contentWindow?.postMessage({ type: SCROLL_MESSAGE, hash: target.hash }, '*');
+    }
+  }
+);
 
 const screenStyle = computed(() => ({
   width: `${props.device.width * props.scale}px`,
@@ -37,6 +50,7 @@ const SANDBOX = {
     </h2>
     <div class="overflow-hidden bg-white ring-1 ring-slate-300" :style="screenStyle">
       <iframe
+        ref="frame"
         :key="source.mode"
         :src="source.mode === 'direct' ? source.src : undefined"
         :srcdoc="source.mode === 'snapshot' ? source.srcdoc : undefined"

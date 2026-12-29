@@ -28,13 +28,10 @@ const entries = computed(() =>
     .filter(Boolean)
 );
 const activeTempData = computed(() => tempEntriesMap.value.get(activeKey.value) || null);
-// Mở trang responsive kèm sẵn các URL đang kiểm tra
+// Mở trang responsive kèm sẵn URL đang xem
 const responsiveHref = computed(() => {
-  const query = entries.value
-    .filter((entry) => entry.url)
-    .map((entry) => `url=${encodeURIComponent(entry.url)}`)
-    .join('&');
-  return `/responsive.html${query ? `?${query}` : ''}`;
+  const url = activeTempData.value?.url;
+  return `/responsive.html${url ? `?url=${encodeURIComponent(url)}` : ''}`;
 });
 const activeRawHtml = computed(() => activeTempData.value?.rawHtml || '');
 

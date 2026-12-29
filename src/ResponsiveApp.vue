@@ -3,17 +3,27 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import DeviceFrame from './components/responsive/DeviceFrame.vue';
 import { DEVICE_REGISTRY } from './extensions/deviceRegistry.js';
 import { buildSnapshot, isMixedContent } from './utils/framePreview.js';
-import { collectUrls } from './utils/urlList.js';
+import { collectSitePages, isSamePage } from './utils/sitePages.js';
+import { normalizeUrl } from './utils/urlList.js';
 
 const FRAME_GAP = 24;
 const FRAME_LABEL_HEIGHT = 28;
 
-const urlInput = ref('');
-const formError = ref('');
-const urls = ref([]);
-const activeUrl = ref('');
+const VIEW_MODES = [
+  { id: 'default', label: 'PC + SP', devices: ['pc', 'sp'] },
+  { id: 'pc', label: 'PC', devices: ['pc'] },
+  { id: 'sp', label: 'SP', devices: ['sp'] },
+  { id: 'ipad', label: 'iPad', devices: ['ipad'] },
+];
 
-const deviceMode = ref(window.innerWidth < 840 ? 'sp' : 'all');
+const urlInput = ref('');
+const username = ref('');
+const password = ref('');
+const formError = ref('');
+const activeUrl = ref('');
+const sitePages = ref([]);
+
+const viewMode = ref(window.innerWidth < 840 ? 'sp' : 'default');
 const actualSize = ref(false);
 const stage = ref(null);
 const toolbar = ref(null);
@@ -23,11 +33,13 @@ const loading = ref(false);
 const loadKey = ref(0);
 const page = ref(null); // kết quả /api/fetch-html của URL đang xem
 const fetchError = ref('');
+const needsLogin = ref(false);
 const sourceMode = ref('direct');
+const loadedHash = ref(''); // #neo lúc tải trang, để đổi mục không phải tải lại bản sao
+const scrollTarget = ref(null);
 
-const visibleDevices = computed(() =>
-  DEVICE_REGISTRY.filter((d) => deviceMode.value === 'all' || d.id === deviceMode.value)
-);
+const visibleIds = computed(() => VIEW_MODES.find((m) => m.id === viewMode.value).devices);
+const visibleDevices = computed(() => DEVICE_REGISTRY.filter((d) => visibleIds.value.includes(d.id)));
 
 // Các khung dùng chung một tỉ lệ để so sánh được kích thước tương đối.
 const scale = computed(() => {
@@ -46,7 +58,7 @@ const directUrl = computed(() => {
   const finalUrl = page.value?.finalUrl;
   if (!finalUrl || !isMixedContent(activeUrl.value)) return activeUrl.value;
   const target = new URL(finalUrl);
-  target.hash ||= new URL(activeUrl.value).hash;
+  target.hash = new URL(activeUrl.value).hash || target.hash;
   return target.toString();
 });
 
@@ -55,15 +67,26 @@ const blockReason = computed(() => {
   if (activeUrl.value && isMixedContent(directUrl.value)) return 'trang HTTP trong tool HTTPS';
   return '';
 });
+const isLoggedIn = computed(() => Boolean(page.value?.proxyBase));
 
 const source = computed(() =>
   sourceMode.value === 'snapshot' && page.value
     ? {
         mode: 'snapshot',
-        srcdoc: buildSnapshot(page.value.html, page.value.finalUrl, new URL(activeUrl.value).hash),
+        srcdoc: buildSnapshot(page.value, loadedHash.value),
       }
     : { mode: 'direct', src: directUrl.value }
 );
+
+async function requestPage(url) {
+  const res = await fetch('/api/fetch-html', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, username: username.value, password: password.value }),
+  });
+  const data = await res.json().catch(() => null);
+  return data || { ok: false, error: `Server trả về lỗi HTTP ${res.status}` };
+}
 
 async function loadActive() {
   loadKey.value += 1;
@@ -71,41 +94,74 @@ async function loadActive() {
   loading.value = true;
   page.value = null;
   fetchError.value = '';
+  needsLogin.value = false;
+  loadedHash.value = new URL(activeUrl.value).hash;
 
-  let data = null;
-  let error = '';
+  let data;
   try {
-    const res = await fetch(`/api/fetch-html?url=${encodeURIComponent(activeUrl.value)}`);
-    data = await res.json().catch(() => null);
-    if (!data?.ok) {
-      error = data?.error || `Server trả về lỗi HTTP ${res.status}`;
-      data = null;
-    }
+    data = await requestPage(activeUrl.value);
   } catch (err) {
-    error = err.message;
+    data = { ok: false, error: err.message };
   }
-  if (key !== loadKey.value) return; // đã chuyển sang URL khác
+  if (key !== loadKey.value) return; // đã chuyển sang trang khác
 
-  page.value = data;
-  fetchError.value = error;
-  sourceMode.value = data?.html && blockReason.value ? 'snapshot' : 'direct';
+  if (data.ok) {
+    page.value = data;
+    sitePages.value = collectSitePages(data.html, data.finalUrl, sitePages.value);
+  } else {
+    fetchError.value = data.error;
+    needsLogin.value = data.upstreamStatus === 401;
+  }
+  sourceMode.value = data.ok && data.html && (blockReason.value || isLoggedIn.value) ? 'snapshot' : 'direct';
   loading.value = false;
 }
 
-function selectUrl(url) {
+// Mọi khung dùng chung activeUrl nên chọn một mục là tất cả màn hình chuyển theo.
+function goTo(url) {
+  const samePage = page.value && !loading.value && isSamePage(url, activeUrl.value);
+  activeUrl.value = url;
+  if (samePage) scrollTarget.value = { hash: new URL(url).hash };
+  else loadActive();
+}
+
+function start() {
+  const normalized = normalizeUrl(urlInput.value);
+  formError.value = '';
+  if (!normalized || !URL.canParse(normalized)) {
+    formError.value = normalized ? 'URL không hợp lệ. Vui lòng kiểm tra lại địa chỉ.' : 'Vui lòng nhập URL.';
+    return;
+  }
+
+  // Link dạng https://user:pass@site: chuyển sang 2 ô user/pass, không để lại trong URL
+  const target = new URL(normalized);
+  if (target.username || target.password) {
+    username.value = decodeURIComponent(target.username);
+    password.value = decodeURIComponent(target.password);
+    target.username = '';
+    target.password = '';
+  }
+
+  const url = target.toString();
+  urlInput.value = url;
+  window.history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
+  sitePages.value = [];
   activeUrl.value = url;
   loadActive();
 }
 
-function start() {
-  const { urls: nextUrls, error } = collectUrls(urlInput.value);
-  formError.value = error || (nextUrls.length ? '' : 'Vui lòng nhập ít nhất 1 URL.');
-  if (formError.value) return;
-
-  urls.value = nextUrls;
-  const query = nextUrls.map((url) => `url=${encodeURIComponent(url)}`).join('&');
-  window.history.replaceState(null, '', `?${query}`);
-  selectUrl(nextUrls[0]);
+// Giá trị <select>: URL trong danh sách ứng với trang + mục đang xem
+const selectedPageUrl = computed(() => {
+  if (!activeUrl.value) return '';
+  const current = page.value ? directTarget(page.value.finalUrl, activeUrl.value) : activeUrl.value;
+  const match = sitePages.value.find((p) => isSamePage(p.url, current));
+  if (!match) return '';
+  const { hash } = new URL(current);
+  return match.sections.find((s) => new URL(s.url).hash === hash)?.url ?? match.url;
+});
+function directTarget(finalUrl, requestedUrl) {
+  const target = new URL(finalUrl);
+  target.hash = new URL(requestedUrl).hash;
+  return target.toString();
 }
 
 // Đo lại khi cửa sổ, vùng xem hoặc thanh công cụ (hiện/ẩn thông báo) đổi kích thước.
@@ -120,9 +176,9 @@ onMounted(() => {
   observer.observe(stage.value);
   observer.observe(toolbar.value);
   window.addEventListener('resize', measure);
-  const fromQuery = new URLSearchParams(window.location.search).getAll('url');
-  if (fromQuery.length) {
-    urlInput.value = fromQuery.join('\n');
+  const fromQuery = new URLSearchParams(window.location.search).get('url');
+  if (fromQuery) {
+    urlInput.value = fromQuery;
     start();
   }
 });
@@ -131,7 +187,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measure);
 });
 
-const modeButtons = [{ id: 'all', label: 'So sánh' }, ...DEVICE_REGISTRY];
+const inputClass =
+  'rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-500 focus:outline-none';
 const buttonClass =
   'rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50';
 </script>
@@ -144,15 +201,33 @@ const buttonClass =
           <h1 class="text-lg font-bold text-slate-900">Kiểm tra responsive</h1>
           <a href="/" class="text-xs text-slate-500 underline hover:text-slate-800">Về Site Inspector</a>
         </div>
-        <textarea
+        <input
           v-model="urlInput"
-          rows="2"
-          aria-label="Danh sách URL"
-          placeholder="Nhập URL, mỗi dòng 1 trang (tối đa 20)"
-          class="min-w-60 flex-1 resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
-          @keydown.ctrl.enter.prevent="start"
-          @keydown.meta.enter.prevent="start"
-        ></textarea>
+          type="text"
+          inputmode="url"
+          aria-label="URL trang cần kiểm tra"
+          placeholder="Nhập URL trang cần kiểm tra"
+          class="min-w-60 flex-1"
+          :class="inputClass"
+        />
+        <input
+          v-model="username"
+          type="text"
+          autocomplete="off"
+          aria-label="User của trang (nếu có)"
+          placeholder="User (nếu có)"
+          class="w-36"
+          :class="[inputClass, needsLogin ? 'ring-2 ring-amber-400' : '']"
+        />
+        <input
+          v-model="password"
+          type="password"
+          autocomplete="new-password"
+          aria-label="Mật khẩu của trang (nếu có)"
+          placeholder="Pass (nếu có)"
+          class="w-36"
+          :class="[inputClass, needsLogin ? 'ring-2 ring-amber-400' : '']"
+        />
         <button
           type="submit"
           class="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-800"
@@ -165,13 +240,13 @@ const buttonClass =
       <div class="flex flex-wrap items-center gap-2">
         <div class="flex overflow-hidden rounded-lg border border-slate-300" role="group" aria-label="Thiết bị">
           <button
-            v-for="item in modeButtons"
+            v-for="item in VIEW_MODES"
             :key="item.id"
             type="button"
-            :aria-pressed="deviceMode === item.id"
+            :aria-pressed="viewMode === item.id"
             class="px-3 py-1.5 text-xs font-medium"
-            :class="deviceMode === item.id ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'"
-            @click="deviceMode = item.id"
+            :class="viewMode === item.id ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'"
+            @click="viewMode = item.id"
           >
             {{ item.label }}
           </button>
@@ -182,13 +257,19 @@ const buttonClass =
 
         <template v-if="activeUrl">
           <select
-            v-if="urls.length > 1"
-            :value="activeUrl"
-            aria-label="Trang đang xem"
+            v-if="sitePages.length"
+            :value="selectedPageUrl"
+            :disabled="loading"
+            aria-label="Trang và mục của dự án"
             class="max-w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs sm:max-w-md"
-            @change="selectUrl($event.target.value)"
+            @change="goTo($event.target.value)"
           >
-            <option v-for="(url, i) in urls" :key="url" :value="url">{{ i + 1 }}. {{ url }}</option>
+            <optgroup v-for="item in sitePages" :key="item.key" :label="item.label">
+              <option :value="item.url">{{ item.label }}</option>
+              <option v-for="section in item.sections" :key="section.url" :value="section.url">
+                └ {{ section.label }}
+              </option>
+            </optgroup>
           </select>
           <button type="button" :class="buttonClass" :disabled="loading" @click="loadActive">Tải lại</button>
           <a :href="activeUrl" target="_blank" rel="noopener noreferrer" :class="buttonClass">Mở tab mới</a>
@@ -203,9 +284,17 @@ const buttonClass =
         </template>
       </div>
 
-      <p v-if="!loading && sourceMode === 'snapshot'" class="text-xs text-amber-800">
-        Đang xem bản sao HTML<template v-if="blockReason"> vì trang không cho nhúng ({{ blockReason }})</template>.
-        Một số font, JavaScript hoặc phần cần đăng nhập có thể khác trang thật.
+      <p v-if="!loading && needsLogin" role="alert" class="text-xs font-medium text-rose-600">
+        {{
+          username || password
+            ? 'User hoặc pass chưa đúng. Hãy kiểm tra lại rồi bấm "Xem".'
+            : 'Trang này có đặt mật khẩu. Hãy nhập user / pass rồi bấm "Xem".'
+        }}
+      </p>
+      <p v-else-if="!loading && sourceMode === 'snapshot'" class="text-xs text-amber-800">
+        Đang xem bản sao HTML<template v-if="isLoggedIn"> đã đăng nhập bằng user / pass</template
+        ><template v-else-if="blockReason"> vì trang không cho nhúng ({{ blockReason }})</template>.
+        Một số font, JavaScript hoặc phần cần cookie có thể khác trang thật.
       </p>
       <p v-else-if="!loading && blockReason" class="text-xs text-amber-800">
         Trang không cho nhúng ({{ blockReason }}) nên khung có thể trống. Hãy dùng bản sao HTML.
@@ -219,12 +308,12 @@ const buttonClass =
     <main class="relative flex-1 overflow-x-auto overflow-y-hidden p-4">
       <div ref="stage">
         <p v-if="!activeUrl" class="py-16 text-center text-sm text-slate-500">
-          Nhập URL rồi bấm "Xem" để hiển thị trang trên
-          {{ DEVICE_REGISTRY.map((d) => `${d.label} (${d.width} × ${d.height})`).join(', ') }}.
+          Nhập URL rồi bấm "Xem". Mặc định hiện
+          {{ visibleDevices.map((d) => `${d.label} (${d.width} × ${d.height})`).join(' và ') }}.
         </p>
         <p v-else-if="loading" class="py-16 text-center text-sm text-slate-500">Đang tải trang...</p>
         <div
-          v-else
+          v-else-if="!needsLogin"
           class="flex items-start"
           :class="actualSize ? 'w-max' : 'justify-center'"
           :style="{ gap: `${FRAME_GAP}px` }"
@@ -234,8 +323,9 @@ const buttonClass =
             :key="`${loadKey}-${device.id}`"
             :device="device"
             :scale="scale"
-            :visible="deviceMode === 'all' || deviceMode === device.id"
+            :visible="visibleIds.includes(device.id)"
             :source="source"
+            :scroll-target="scrollTarget"
           />
         </div>
       </div>
