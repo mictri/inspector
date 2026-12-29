@@ -104,11 +104,38 @@ function normalizePhoneDigits(value = '') {
   return digits;
 }
 
+// Số chữ số của một số điện thoại Nhật: 0x (10), 050/070/080/090/0800 (11), +81 (bỏ số 0 đầu)
+function phoneDigitCount(digits, isInternational) {
+  if (isInternational) return /^81[5789]0/.test(digits) ? 12 : 11;
+  return /^(0[5789]0|0800)/.test(digits) ? 11 : 10;
+}
+
+// Tách phần dính sau số điện thoại, vd "06-6251-5077 10" (10時) hoặc 2 số liền nhau.
+// Chỉ tách ở khoảng trắng / ngoặc, nên số gõ thừa chữ số vẫn bị báo không khớp.
+function splitPhoneCandidate(candidate) {
+  const digits = candidate.replace(/\D/g, '');
+  const limit = phoneDigitCount(digits, candidate.startsWith('+'));
+  if (digits.length <= limit) return [candidate];
+
+  let end = 0;
+  for (let seen = 0; seen < limit; end += 1) {
+    if (/\d/.test(candidate[end])) seen += 1;
+  }
+  if (!/^\)?[\s(]/.test(candidate.slice(end))) return [candidate];
+  const rest = candidate.slice(end).replace(/^[^\d+]+/, '');
+  return [candidate.slice(0, end), ...(rest ? splitPhoneCandidate(rest) : [])];
+}
+
 // Lấy các chuỗi giống số điện thoại (>= 9 chữ số) trong alt / text
 function extractPhones(text = '') {
-  const half = toHalfWidthDigits(text).replace(/[－‐―ー−]/g, '-');
+  const half = toHalfWidthDigits(text)
+    .replace(/[－‐―ー−]/g, '-')
+    // Bỏ giờ mở cửa (10:00) để không dính vào số điện thoại đứng cạnh
+    .replace(/\d{1,2}\s*[:：]\s*\d{2}/g, '|');
   const matches = half.match(/\+?\(?\d[\d\s\-().]{7,}\d/g) || [];
-  return matches.map((m) => m.trim()).filter((m) => m.replace(/\D/g, '').length >= 9);
+  return matches
+    .flatMap((m) => splitPhoneCandidate(m.trim()))
+    .filter((m) => m.replace(/\D/g, '').length >= 9);
 }
 
 export function analyzeSeoAndTracking(html = '') {
