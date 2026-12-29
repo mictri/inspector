@@ -10,6 +10,9 @@ chuẩn W3C và điểm Google PageSpeed (mobile + desktop).
   `onClick="gtag('event','<tên>',{transport_type:'beacon'});"` (tên linh động),
   ngoại lệ `gtag('event','copy_url');` và gtag trong EFO/mailform.
 
+- Trang riêng `/responsive.html` xem cùng lúc PC (1500 × 912), SP (390 × 844)
+  và iPad (768 × 1024). Thêm/sửa kích thước ở `src/extensions/deviceRegistry.js`.
+
 - Frontend: Vue 3 + Vite + Tailwind CSS 4 (`src/`)
 - Backend: Express (`server/`) — chạy local bằng `node server/index.js`,
   trên Vercel chạy dạng Serverless Function qua `api/index.js`
@@ -63,11 +66,25 @@ Giảm số lượt gọi Google:
 Lưu ý: `api/index.js` đặt `maxDuration: 60` vì PageSpeed/W3C thường
 mất 15–50 giây — vượt giới hạn mặc định của Serverless Function.
 
+## Trang kiểm tra responsive
+
+Mở `/responsive.html` (hoặc nút "Kiểm tra responsive" ở trang chính), có thể truyền
+sẵn URL: `/responsive.html?url=https://example.com`.
+
+- **Trực tiếp**: nhúng trang thật vào iframe đúng kích thước từng thiết bị.
+- **Bản sao HTML**: tự dùng khi trang cấm nhúng (`X-Frame-Options`,
+  CSP `frame-ancestors`) hoặc khi tool chạy HTTPS còn trang là HTTP. HTML tải qua
+  `/api/fetch-html` và chạy trong iframe sandbox, nên cookie/localStorage và một số
+  font/JS có thể không hoạt động như trang thật.
+- Site trên máy (`localhost`, `*.test`) xem được khi chạy tool bằng `npm run dev`.
+- Iframe chỉ đổi kích thước màn hình, không giả lập User-Agent hay cảm ứng. Vẫn cần
+  kiểm tra lại trên máy thật trước khi bàn giao.
+
 ## API
 
 | Endpoint | Mô tả |
 | --- | --- |
 | `GET /api/health` | Kiểm tra server |
-| `GET /api/fetch-html?url=...` | Tải HTML của URL công khai (chặn SSRF vào mạng nội bộ, giới hạn 5MB, timeout 12s) |
+| `GET /api/fetch-html?url=...` | Tải HTML của URL công khai, kèm `frameBlockReason` nếu trang cấm nhúng iframe (chặn SSRF vào mạng nội bộ, giới hạn 5MB, timeout 12s) |
 | `POST /api/w3c` `{ url?, rawHtml? }` | Kiểm tra chuẩn W3C Nu Validator |
 | `GET /api/pagespeed?url=...[&fresh=1]` | Điểm PageSpeed mobile + desktop (cache 30 phút; `fresh=1` bỏ qua cache) |

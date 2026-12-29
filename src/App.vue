@@ -28,6 +28,14 @@ const entries = computed(() =>
     .filter(Boolean)
 );
 const activeTempData = computed(() => tempEntriesMap.value.get(activeKey.value) || null);
+// Mở trang responsive kèm sẵn các URL đang kiểm tra
+const responsiveHref = computed(() => {
+  const query = entries.value
+    .filter((entry) => entry.url)
+    .map((entry) => `url=${encodeURIComponent(entry.url)}`)
+    .join('&');
+  return `/responsive.html${query ? `?${query}` : ''}`;
+});
 const activeRawHtml = computed(() => activeTempData.value?.rawHtml || '');
 
 async function checkServerHealth() {
@@ -132,7 +140,14 @@ function handleClearTemp() {
           </p>
         </div>
 
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3">
+          <a
+            :href="responsiveHref"
+            target="_blank"
+            class="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+          >
+            Kiểm tra responsive
+          </a>
           <span class="text-xs font-medium text-slate-600">{{ serverStatus }}</span>
           <button
             type="button"

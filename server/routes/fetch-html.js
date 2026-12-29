@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { getFrameBlockReason } from '../lib/framePolicy.js';
 
 const router = Router();
 
@@ -120,6 +121,8 @@ router.get('/fetch-html', async (req, res) => {
       url: targetUrl,
       finalUrl: currentUrl.toString(),
       html,
+      // Khác rỗng = trình duyệt sẽ không cho nhúng trang này vào iframe
+      frameBlockReason: getFrameBlockReason(response.headers),
     });
   } catch (err) {
     const isTimeout = err.name === 'AbortError';

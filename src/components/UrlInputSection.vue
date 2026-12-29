@@ -1,5 +1,6 @@
 <script setup>
 import { ref, watch, computed } from 'vue';
+import { collectUrls, parseUrlList } from '../utils/urlList.js';
 
 const props = defineProps({
   tempCount: {
@@ -33,22 +34,6 @@ watch(
   }
 );
 
-function normalizeUrl(raw = '') {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
-}
-
-const MAX_URLS = 20;
-
-function parseUrlList(raw = '') {
-  return String(raw || '')
-    .split(/[\s,]+/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
 function handleStart() {
   formError.value = '';
 
@@ -60,24 +45,9 @@ function handleStart() {
     return;
   }
 
-  const urls = [];
-  const invalid = [];
-  for (const raw of rawUrls) {
-    const normalized = normalizeUrl(raw);
-    try {
-      new URL(normalized);
-      if (!urls.includes(normalized)) urls.push(normalized);
-    } catch {
-      invalid.push(raw);
-    }
-  }
-
-  if (invalid.length) {
-    formError.value = `URL không hợp lệ: ${invalid.join(', ')}. Vui lòng kiểm tra lại địa chỉ.`;
-    return;
-  }
-  if (urls.length > MAX_URLS) {
-    formError.value = `Tối đa ${MAX_URLS} URL mỗi lần kiểm tra (đang nhập ${urls.length}).`;
+  const { urls, error } = collectUrls(urlInput.value);
+  if (error) {
+    formError.value = error;
     return;
   }
 
