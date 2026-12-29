@@ -82,20 +82,69 @@ export function canSendAuth(from, to) {
   return from.origin === to.origin || (from.hostname === to.hostname && to.protocol === 'https:');
 }
 
-/** fetch() có kiểm tra từng điểm đến trước khi follow redirect. */
-export async function safeFetch(startUrl, { signal, headers = {}, authorization = '' } = {}) {
+/**
+ * Phiên với một site. Object này được safeFetch cập nhật cookie trực tiếp.
+ * loggedIn: phiên có user/pass hoặc đã gửi form đăng nhập.
+ */
+export function createSession(url) {
+  return { origin: url.origin, authorization: '', cookies: {}, loggedIn: false };
+}
+
+function sessionHeaders(session) {
+  const cookie = Object.entries(session.cookies)
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+  return {
+    ...(session.authorization ? { Authorization: session.authorization } : {}),
+    ...(cookie ? { Cookie: cookie } : {}),
+  };
+}
+
+function storeCookies(session, response) {
+  for (const line of response.headers.getSetCookie()) {
+    const [pair, ...attributes] = line.split(';').map((part) => part.trim());
+    const at = pair.indexOf('=');
+    if (at < 1) continue;
+    const attribute = (name) =>
+      attributes.find((x) => x.toLowerCase().startsWith(`${name}=`))?.slice(name.length + 1);
+    const maxAge = attribute('max-age');
+    const expired =
+      maxAge !== undefined ? Number(maxAge) <= 0 : Date.parse(attribute('expires')) <= Date.now();
+    if (expired) delete session.cookies[pair.slice(0, at)];
+    else session.cookies[pair.slice(0, at)] = pair.slice(at + 1);
+  }
+}
+
+/** fetch() có kiểm tra từng điểm đến trước khi follow redirect, giữ cookie theo phiên. */
+export async function safeFetch(startUrl, { signal, headers = {}, session, form } = {}) {
   let currentUrl = startUrl;
+  let body = form ? new URLSearchParams(form.fields).toString() : undefined;
+
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     await assertAllowed(currentUrl);
+    // Chưa đăng nhập mà bị chuyển sang host khác (vd thêm www): bắt đầu phiên ở host đó
+    if (!session.loggedIn && new URL(session.origin).hostname !== currentUrl.hostname) {
+      Object.assign(session, createSession(currentUrl));
+    }
+    const trusted = canSendAuth(new URL(session.origin), currentUrl);
+    if (body !== undefined && !trusted) {
+      throw new FetchRefusedError(403, 'Form đăng nhập gửi sang website khác nên đã bị chặn.');
+    }
+
     const response = await fetch(currentUrl, {
+      method: body === undefined ? 'GET' : 'POST',
+      body,
       signal,
       redirect: 'manual',
       headers: {
         'User-Agent': USER_AGENT,
         ...headers,
-        ...(authorization && canSendAuth(startUrl, currentUrl) ? { Authorization: authorization } : {}),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/x-www-form-urlencoded' }),
+        ...(form && trusted ? { Referer: form.pageUrl } : {}),
+        ...(trusted ? sessionHeaders(session) : {}),
       },
     });
+    if (trusted) storeCookies(session, response);
 
     const isRedirect = response.status >= 300 && response.status < 400;
     const location = response.headers.get('location');
@@ -104,6 +153,7 @@ export async function safeFetch(startUrl, { signal, headers = {}, authorization 
     const nextUrl = parseHttpUrl(new URL(location, currentUrl).toString());
     if (!nextUrl) throw new FetchRefusedError(403, BLOCKED_MESSAGE);
     currentUrl = nextUrl;
+    if (response.status !== 307 && response.status !== 308) body = undefined;
   }
   throw new FetchRefusedError(502, 'URL chuyển hướng quá nhiều lần (tối đa 5).');
 }

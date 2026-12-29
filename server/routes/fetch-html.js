@@ -1,14 +1,33 @@
 import { Router } from 'express';
 import { decodeHtml } from '../lib/decodeHtml.js';
 import { getFrameBlockReason } from '../lib/framePolicy.js';
-import { createPreviewToken } from '../lib/previewToken.js';
-import { FetchRefusedError, canSendAuth, parseHttpUrl, safeFetch } from '../lib/safeFetch.js';
+import { createPreviewToken, readPreviewToken } from '../lib/previewToken.js';
+import { FetchRefusedError, canSendAuth, createSession, parseHttpUrl, safeFetch } from '../lib/safeFetch.js';
 
 const router = Router();
 
 const MAX_HTML_BYTES = 5 * 1024 * 1024;
 
-async function handleFetchHtml(req, res, { url, username = '', password = '' }) {
+function parseForm(form) {
+  const fields = Array.isArray(form?.fields)
+    ? form.fields.filter((f) => Array.isArray(f) && f.length === 2).map((f) => f.map(String))
+    : [];
+  return { fields, pageUrl: parseHttpUrl(form?.pageUrl)?.toString() || '' };
+}
+
+// Dùng lại phiên cũ nếu cùng host; có user/pass thì gắn thêm Basic auth.
+function openSession(url, token, username, password) {
+  const saved = token ? readPreviewToken(token) : null;
+  const session =
+    saved && new URL(saved.origin).hostname === url.hostname ? saved : createSession(url);
+  if (username || password) {
+    session.authorization = `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`;
+    session.loggedIn = true;
+  }
+  return session;
+}
+
+async function handleFetchHtml(req, res, { url, username = '', password = '', token = '', form }) {
   const targetUrl = String(url || '').trim();
   const parsedTarget = targetUrl ? parseHttpUrl(targetUrl) : null;
 
@@ -19,15 +38,14 @@ async function handleFetchHtml(req, res, { url, username = '', password = '' }) 
     });
   }
 
-  const authorization =
-    username || password
-      ? `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`
-      : '';
+  const session = openSession(parsedTarget, token, username, password);
+  if (form) session.loggedIn = true;
 
   try {
     const { response, finalUrl } = await safeFetch(parsedTarget, {
       signal: AbortSignal.timeout(12000),
-      authorization,
+      session,
+      form: form ? parseForm(form) : undefined,
       headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
     });
 
@@ -49,6 +67,9 @@ async function handleFetchHtml(req, res, { url, username = '', password = '' }) 
       });
     }
 
+    // Phiên đã lên https thì các lần sau cũng chỉ gửi cookie qua https
+    if (canSendAuth(new URL(session.origin), finalUrl)) session.origin = finalUrl.origin;
+    const sessionToken = createPreviewToken(session);
     const html = decodeHtml(bytes, response.headers.get('content-type'));
     return res.json({
       ok: true,
@@ -57,11 +78,10 @@ async function handleFetchHtml(req, res, { url, username = '', password = '' }) 
       html,
       // Khác rỗng = trình duyệt sẽ không cho nhúng trang này vào iframe
       frameBlockReason: getFrameBlockReason(response.headers),
-      // Có user/pass: CSS, ảnh, JS của site phải tải qua server (xem preview-asset.js)
+      session: sessionToken,
+      // Đã đăng nhập: CSS, ảnh, JS của site phải tải qua server (xem preview-asset.js)
       proxyBase:
-        authorization && canSendAuth(parsedTarget, finalUrl)
-          ? `/api/preview/${createPreviewToken(finalUrl.origin, authorization)}`
-          : '',
+        session.loggedIn && session.origin === finalUrl.origin ? `/api/preview/${sessionToken}` : '',
     });
   } catch (err) {
     if (err instanceof FetchRefusedError) {
@@ -79,14 +99,16 @@ async function handleFetchHtml(req, res, { url, username = '', password = '' }) 
 
 router.get('/fetch-html', (req, res) => handleFetchHtml(req, res, { url: req.query.url }));
 
-// Dùng POST khi có user/pass để thông tin đăng nhập không nằm trong URL / log.
+// Dùng POST khi có user/pass, phiên hoặc form để thông tin đăng nhập không nằm trong URL / log.
 router.post('/fetch-html', (req, res) => {
-  const { url, username, password } = req.body || {};
+  const { url, username, password, session, form } = req.body || {};
   res.set('Cache-Control', 'no-store');
   return handleFetchHtml(req, res, {
     url,
     username: String(username || ''),
     password: String(password || ''),
+    token: String(session || ''),
+    form,
   });
 });
 

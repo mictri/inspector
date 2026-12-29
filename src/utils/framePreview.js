@@ -1,10 +1,39 @@
 import { rewriteCssUrls } from '../../shared/rewriteCssUrls.js';
 
 export const SCROLL_MESSAGE = 'site-inspector:scroll-to';
+export const NAVIGATE_MESSAGE = 'site-inspector:navigate';
+export const SUBMIT_MESSAGE = 'site-inspector:submit';
 
-// Chạy bên trong bản sao HTML: link #neo cuộn tại chỗ (vì <base> khiến chúng
-// trỏ ra trang gốc), và cuộn tới #neo khi tải xong hoặc khi tool yêu cầu.
-function snapshotScript(hash, scrollMessage) {
+// Chạy bên trong bản sao HTML. Link và form cùng site được báo cho tool để mọi
+// khung cùng chuyển trang; link sang site khác mở tab mới nhờ <base target>.
+function snapshotScript({ hash, pageUrl, siteHosts, messages }) {
+  // Iframe sandbox cấm cookie / storage và ném lỗi làm dừng JS của trang: thay bằng bộ nhớ tạm
+  const createStorage = () => {
+    const data = new Map();
+    return {
+      getItem: (key) => data.get(String(key)) ?? null,
+      setItem: (key, value) => void data.set(String(key), String(value)),
+      removeItem: (key) => void data.delete(String(key)),
+      clear: () => data.clear(),
+      key: (index) => [...data.keys()][index] ?? null,
+      get length() {
+        return data.size;
+      },
+    };
+  };
+  for (const name of ['localStorage', 'sessionStorage']) {
+    Object.defineProperty(window, name, { value: createStorage(), configurable: true });
+  }
+  const cookies = new Map();
+  Object.defineProperty(document, 'cookie', {
+    configurable: true,
+    get: () => [...cookies].map(([name, value]) => `${name}=${value}`).join('; '),
+    set: (line) => {
+      const [name, ...value] = String(line).split(';')[0].split('=');
+      cookies.set(name.trim(), value.join('='));
+    },
+  });
+
   const go = (rawHash) => {
     let id = rawHash.slice(1);
     try {
@@ -16,14 +45,45 @@ function snapshotScript(hash, scrollMessage) {
     if (el) el.scrollIntoView();
     else if (!id || id === 'top') window.scrollTo(0, 0);
   };
-  document.addEventListener('click', (event) => {
-    const link = event.target.closest?.('a[href^="#"]');
-    if (!link || event.defaultPrevented) return;
+  const isSite = (url) => /^https?:$/.test(url.protocol) && siteHosts.includes(url.host);
+  const resolve = (raw) => (URL.canParse(raw, document.baseURI) ? new URL(raw, document.baseURI) : null);
+  const send = (type, data) => window.parent.postMessage({ type, ...data }, '*');
+
+  // Gắn ở window để chạy sau các handler của trang (menu, tab, slider... tự preventDefault)
+  window.addEventListener('click', (event) => {
+    const link = event.target.closest?.('a[href]');
+    if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const href = link.getAttribute('href').trim();
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      go(href);
+      return;
+    }
+    const url = resolve(href);
+    const isFile = /\.(pdf|zip|docx?|xlsx?|pptx?|csv|jpe?g|png|gif|webp|svg|mp4)$/i.test(url?.pathname);
+    if (!url || !isSite(url) || isFile || link.hasAttribute('download')) return;
     event.preventDefault();
-    go(link.getAttribute('href'));
+    send(messages.navigate, { url: url.toString() });
   });
+
+  window.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (event.defaultPrevented) return;
+    const { submitter } = event;
+    const action = resolve(submitter?.getAttribute('formaction') || form.getAttribute('action') || pageUrl);
+    if (!action || !isSite(action)) return;
+    event.preventDefault();
+    const fields = [...new FormData(form, submitter)].filter(([, value]) => typeof value === 'string');
+    if ((form.getAttribute('method') || 'get').toLowerCase() === 'post') {
+      send(messages.submit, { url: action.toString(), fields });
+    } else {
+      action.search = new URLSearchParams(fields).toString();
+      send(messages.navigate, { url: action.toString() });
+    }
+  });
+
   window.addEventListener('message', (event) => {
-    if (event.source === window.parent && event.data?.type === scrollMessage) go(event.data.hash);
+    if (event.source === window.parent && event.data?.type === messages.scroll) go(event.data.hash);
   });
   if (hash) window.addEventListener('load', () => go(hash));
 }
@@ -73,7 +133,7 @@ function routeAssetsThroughProxy(doc, baseUrl, proxyUrl) {
   doc.querySelectorAll('form[action]').forEach((el) => rewriteAttribute(el, 'action', toOriginal));
 }
 
-/** Tạo srcdoc từ kết quả /api/fetch-html; link sang trang khác mở tab mới. */
+/** Tạo srcdoc từ kết quả /api/fetch-html. */
 export function buildSnapshot({ html, finalUrl, proxyBase }, hash = '') {
   const doc = new DOMParser().parseFromString(html, 'text/html');
 
@@ -88,12 +148,33 @@ export function buildSnapshot({ html, finalUrl, proxyBase }, hash = '') {
   base.setAttribute('target', '_blank');
 
   const script = doc.createElement('script');
-  const args = [hash, SCROLL_MESSAGE].map((v) => JSON.stringify(v).replace(/</g, '\\u003c'));
-  script.textContent = `(${snapshotScript.toString()})(${args.join(',')});`;
+  const options = {
+    hash,
+    pageUrl: finalUrl,
+    // Link do JS của trang tạo ra có thể trỏ vào địa chỉ proxy của tool
+    siteHosts: [new URL(finalUrl).host, ...(proxyBase ? [window.location.host] : [])],
+    messages: { scroll: SCROLL_MESSAGE, navigate: NAVIGATE_MESSAGE, submit: SUBMIT_MESSAGE },
+  };
+  script.textContent = `(${snapshotScript.toString()})(${JSON.stringify(options).replace(/</g, '\\u003c')});`;
 
   doc.head.prepend(base, script);
   const doctype = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : '';
   return doctype + doc.documentElement.outerHTML;
+}
+
+/**
+ * Đổi URL nhận từ bản sao về URL thật của site; trả về '' nếu không thuộc site đó.
+ * Trang trong khung là nội dung lạ nên phải kiểm tra lại ở đây.
+ */
+export function toSiteUrl(rawUrl, { finalUrl, proxyBase }) {
+  if (!URL.canParse(rawUrl)) return '';
+  const site = new URL(finalUrl);
+  let url = new URL(rawUrl);
+  const proxyUrl = proxyBase && window.location.origin + proxyBase;
+  if (proxyUrl && url.toString().startsWith(`${proxyUrl}/`)) {
+    url = new URL(site.origin + url.toString().slice(proxyUrl.length));
+  }
+  return /^https?:$/.test(url.protocol) && url.host === site.host ? url.toString() : '';
 }
 
 function isLocalHost(hostname) {

@@ -2,7 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import DeviceFrame from './components/responsive/DeviceFrame.vue';
 import { DEVICE_REGISTRY } from './extensions/deviceRegistry.js';
-import { buildSnapshot, isMixedContent } from './utils/framePreview.js';
+import {
+  NAVIGATE_MESSAGE,
+  SUBMIT_MESSAGE,
+  buildSnapshot,
+  isMixedContent,
+  toSiteUrl,
+} from './utils/framePreview.js';
+import { findPasswordForm } from './utils/passwordForm.js';
 import { collectSitePages, isSamePage } from './utils/sitePages.js';
 import { normalizeUrl } from './utils/urlList.js';
 
@@ -33,7 +40,9 @@ const loading = ref(false);
 const loadKey = ref(0);
 const page = ref(null); // kết quả /api/fetch-html của URL đang xem
 const fetchError = ref('');
-const needsLogin = ref(false);
+const needsLogin = ref(false); // site chặn bằng Basic auth, chưa có gì để hiện
+const passwordGate = ref(''); // trang đang hiện là form mật khẩu: 'ask' | 'wrong'
+let session = ''; // token phiên do server cấp: cookie + Basic auth, đã mã hóa
 const sourceMode = ref('direct');
 const loadedHash = ref(''); // #neo lúc tải trang, để đổi mục không phải tải lại bản sao
 const scrollTarget = ref(null);
@@ -78,42 +87,105 @@ const source = computed(() =>
     : { mode: 'direct', src: directUrl.value }
 );
 
-async function requestPage(url) {
-  const res = await fetch('/api/fetch-html', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, username: username.value, password: password.value }),
-  });
-  const data = await res.json().catch(() => null);
-  return data || { ok: false, error: `Server trả về lỗi HTTP ${res.status}` };
+async function requestPage(body) {
+  let data = null;
+  try {
+    const res = await fetch('/api/fetch-html', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, session }),
+    });
+    data = await res.json().catch(() => null);
+    data ||= { ok: false, error: `Server trả về lỗi HTTP ${res.status}` };
+  } catch (err) {
+    data = { ok: false, error: err.message };
+  }
+  return data;
 }
 
-async function loadActive() {
+// Tải trang, tự đăng nhập bằng user/pass đã nhập nếu trang yêu cầu.
+async function openPage(url, isCurrent) {
+  const hasLogin = Boolean(username.value || password.value);
+  const send = async (body) => {
+    const data = await requestPage(body);
+    if (isCurrent() && data.session) session = data.session;
+    return data;
+  };
+
+  let data = await send({ url });
+  if (data.upstreamStatus === 401 && hasLogin) {
+    return send({ url, username: username.value, password: password.value });
+  }
+
+  const form = data.ok && password.value ? findPasswordForm(data.html, data.finalUrl) : null;
+  if (!form?.isPost || data.proxyBase || !toSiteUrl(form.action, data)) return data;
+  data = await send({
+    url: form.action,
+    form: { fields: form.fill(username.value, password.value), pageUrl: data.finalUrl },
+  });
+  // Đăng nhập xong có thể bị đưa về trang chủ: mở lại đúng trang đã yêu cầu
+  if (data.ok && !findPasswordForm(data.html, data.finalUrl)?.isGate && !isSamePage(data.finalUrl, url)) {
+    data = await send({ url });
+  }
+  return data;
+}
+
+async function load(request) {
   loadKey.value += 1;
   const key = loadKey.value;
+  const isCurrent = () => key === loadKey.value;
   loading.value = true;
   page.value = null;
   fetchError.value = '';
   needsLogin.value = false;
+  passwordGate.value = '';
   loadedHash.value = new URL(activeUrl.value).hash;
 
-  let data;
-  try {
-    data = await requestPage(activeUrl.value);
-  } catch (err) {
-    data = { ok: false, error: err.message };
-  }
-  if (key !== loadKey.value) return; // đã chuyển sang trang khác
+  const data = await request(isCurrent);
+  if (!isCurrent()) return; // đã chuyển sang trang khác
 
   if (data.ok) {
     page.value = data;
-    sitePages.value = collectSitePages(data.html, data.finalUrl, sitePages.value);
+    if (findPasswordForm(data.html, data.finalUrl)?.isGate) {
+      passwordGate.value = data.proxyBase ? 'wrong' : 'ask';
+    } else {
+      sitePages.value = collectSitePages(data.html, data.finalUrl, sitePages.value);
+    }
   } else {
     fetchError.value = data.error;
     needsLogin.value = data.upstreamStatus === 401;
   }
-  sourceMode.value = data.ok && data.html && (blockReason.value || isLoggedIn.value) ? 'snapshot' : 'direct';
+  const useSnapshot = data.ok && data.html && (blockReason.value || isLoggedIn.value || passwordGate.value);
+  sourceMode.value = useSnapshot ? 'snapshot' : 'direct';
   loading.value = false;
+}
+
+function loadActive() {
+  const url = activeUrl.value;
+  return load((isCurrent) => openPage(url, isCurrent));
+}
+
+// Form được gửi ngay trong khung (bản sao HTML): gửi qua server rồi hiện kết quả ở mọi khung.
+function submitForm(action, fields) {
+  const pageUrl = page.value.finalUrl;
+  return load(async (isCurrent) => {
+    const data = await requestPage({ url: action, form: { fields, pageUrl } });
+    if (isCurrent() && data.ok) {
+      session = data.session;
+      activeUrl.value = data.finalUrl;
+    }
+    return data;
+  });
+}
+
+function onFrameMessage(event) {
+  const { type, url, fields } = event.data || {};
+  if (type !== NAVIGATE_MESSAGE && type !== SUBMIT_MESSAGE) return;
+  const fromFrame = [...stage.value.querySelectorAll('iframe')].some((f) => f.contentWindow === event.source);
+  const target = fromFrame && page.value ? toSiteUrl(url, page.value) : '';
+  if (!target) return;
+  if (type === NAVIGATE_MESSAGE) goTo(target);
+  else if (Array.isArray(fields)) submitForm(target, fields);
 }
 
 // Mọi khung dùng chung activeUrl nên chọn một mục là tất cả màn hình chuyển theo.
@@ -145,6 +217,7 @@ function start() {
   urlInput.value = url;
   window.history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
   sitePages.value = [];
+  session = '';
   activeUrl.value = url;
   loadActive();
 }
@@ -176,6 +249,7 @@ onMounted(() => {
   observer.observe(stage.value);
   observer.observe(toolbar.value);
   window.addEventListener('resize', measure);
+  window.addEventListener('message', onFrameMessage);
   const fromQuery = new URLSearchParams(window.location.search).get('url');
   if (fromQuery) {
     urlInput.value = fromQuery;
@@ -185,6 +259,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   observer.disconnect();
   window.removeEventListener('resize', measure);
+  window.removeEventListener('message', onFrameMessage);
 });
 
 const inputClass =
@@ -217,7 +292,7 @@ const buttonClass =
           aria-label="User của trang (nếu có)"
           placeholder="User (nếu có)"
           class="w-36"
-          :class="[inputClass, needsLogin ? 'ring-2 ring-amber-400' : '']"
+          :class="[inputClass, needsLogin || passwordGate ? 'ring-2 ring-amber-400' : '']"
         />
         <input
           v-model="password"
@@ -226,7 +301,7 @@ const buttonClass =
           aria-label="Mật khẩu của trang (nếu có)"
           placeholder="Pass (nếu có)"
           class="w-36"
-          :class="[inputClass, needsLogin ? 'ring-2 ring-amber-400' : '']"
+          :class="[inputClass, needsLogin || passwordGate ? 'ring-2 ring-amber-400' : '']"
         />
         <button
           type="submit"
@@ -291,8 +366,15 @@ const buttonClass =
             : 'Trang này có đặt mật khẩu. Hãy nhập user / pass rồi bấm "Xem".'
         }}
       </p>
+      <p v-else-if="!loading && passwordGate" role="alert" class="text-xs font-medium text-rose-600">
+        {{
+          passwordGate === 'wrong'
+            ? 'Trang chưa nhận mật khẩu. Hãy kiểm tra lại, nhập ở ô Pass phía trên hoặc ngay trong khung.'
+            : 'Trang này có đặt mật khẩu. Hãy nhập ở ô Pass phía trên rồi bấm "Xem", hoặc nhập ngay trong khung.'
+        }}
+      </p>
       <p v-else-if="!loading && sourceMode === 'snapshot'" class="text-xs text-amber-800">
-        Đang xem bản sao HTML<template v-if="isLoggedIn"> đã đăng nhập bằng user / pass</template
+        Đang xem bản sao HTML<template v-if="isLoggedIn"> đã đăng nhập</template
         ><template v-else-if="blockReason"> vì trang không cho nhúng ({{ blockReason }})</template>.
         Một số font, JavaScript hoặc phần cần cookie có thể khác trang thật.
       </p>

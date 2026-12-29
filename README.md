@@ -73,7 +73,10 @@ sẵn URL: `/responsive.html?url=https://example.com`.
 
 - Ô chọn liệt kê các trang cùng site và các mục `#neo` tìm thấy trong HTML. Chọn một
   mục thì mọi màn hình chuyển theo.
-- Site có mật khẩu (HTTP Basic auth): nhập user / pass. Server tải HTML và các file
+- Site có mật khẩu (HTTP Basic auth, hoặc form mật khẩu nằm trong trang như plugin
+  Password Protected của WordPress): nhập user / pass ở thanh trên, hoặc nhập ngay trong
+  khung. Link và form cùng site mở ngay trong khung, mọi màn hình chuyển theo. Server giữ
+  cookie trong token, tải HTML và các file
   CSS/ảnh/JS cùng site qua `/api/preview/<token>`; token mã hóa, hết hạn sau 2 giờ,
   khóa suy ra từ `PREVIEW_SECRET` hoặc `PAGESPEED_API_KEY`. Không lưu user / pass.
 - **Trực tiếp**: nhúng trang thật vào iframe đúng kích thước từng thiết bị.
@@ -91,7 +94,7 @@ sẵn URL: `/responsive.html?url=https://example.com`.
 | --- | --- |
 | `GET /api/health` | Kiểm tra server |
 | `GET /api/fetch-html?url=...` | Tải HTML của URL công khai, kèm `frameBlockReason` nếu trang cấm nhúng iframe (chặn SSRF vào mạng nội bộ, giới hạn 5MB, timeout 12s) |
-| `POST /api/fetch-html` `{ url, username?, password? }` | Như trên, cho site có HTTP Basic auth; trả thêm `proxyBase` |
+| `POST /api/fetch-html` `{ url, username?, password?, session?, form? }` | Như trên, cho site có mật khẩu: gửi Basic auth hoặc form đăng nhập, trả thêm `session` và `proxyBase` |
 | `GET /api/preview/<token>/<path>` | CSS/ảnh/JS của site có mật khẩu, chỉ cho origin ghi trong token |
 | `POST /api/w3c` `{ url?, rawHtml? }` | Kiểm tra chuẩn W3C Nu Validator |
 | `GET /api/pagespeed?url=...[&fresh=1]` | Điểm PageSpeed mobile + desktop (cache 30 phút; `fresh=1` bỏ qua cache) |
